@@ -7,7 +7,7 @@ fn main() -> std::io::Result<()>{
 
     println!("Client is connecting to 127.0.0.1:8080");
 
-    stream.write(&[1])?;
-    stream.read(&mut [0; 128])?;
+    stream.write_all(b"Hello, World!").unwrap();
+    stream.flush().unwrap();
     Ok(())
 }
