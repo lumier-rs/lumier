@@ -1,16 +1,19 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
 fn main() {
     let listener = TcpListener::bind("127.0.0.1:8080").expect("Unable to bind an address");
-
+    let clients = Arc::new(Mutex::new(Vec::new()));
     println!("Server is listening on 127.0.0.1:8080");
 
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 println!("Connection is successful!");
-                std::thread::spawn(move || handle_client(stream));
+                let clients_clone = Arc::clone(&clients);
+                clients.lock().unwrap().push(stream.try_clone().unwrap());
+                std::thread::spawn(move || handle_client(stream, clients_clone));
             }
             Err(e) => {
                 eprintln!("Unable to connect: {}", e)
@@ -19,7 +22,7 @@ fn main() {
     }
 }
 
-fn handle_client(mut stream: TcpStream) {
+fn handle_client(mut stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
     let mut buffer = [0; 1024];
     loop {
         match stream.read(&mut buffer) {
@@ -27,6 +30,11 @@ fn handle_client(mut stream: TcpStream) {
             Ok(n) => {
                 let request = String::from_utf8_lossy(&buffer[..n]);
                 println!("Got response: {}", request);
+
+                let mut clients_list = clients.lock().unwrap();
+                for client in clients_list.iter_mut() {
+                    let _ = client.write_all(&buffer[..n]);
+                }
             },
             Err(_) => break,
         }
