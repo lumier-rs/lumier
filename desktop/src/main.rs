@@ -8,6 +8,15 @@ fn main() -> std::io::Result<()>{
 
     let mut read_stream = stream.try_clone()?;
 
+    let mut nickname = String::new();
+    print!("Your nickname: ");
+    stdout().flush().unwrap();
+    stdin().read_line(&mut nickname);
+    if nickname.is_empty() {
+        let mut nickname = String::from("Anonymous");
+    }
+    let mut nickname = nickname.trim();
+
     let mut message = String::new();
 
     std::thread::spawn(move || {
@@ -17,7 +26,7 @@ fn main() -> std::io::Result<()>{
                 Ok(0) => break,
                 Ok(n) => {
                     let request = String::from_utf8_lossy(&buffer[..n]);
-                    println!("Got response: {}", request);
+                    println!("{}", request);
                 },
                 Err(_) => break,
             }
@@ -28,7 +37,8 @@ fn main() -> std::io::Result<()>{
         print!("Your message: ");
         stdout().flush().unwrap();
         stdin().read_line(&mut message);
-        stream.write_all(message.as_bytes()).unwrap();
+        let formatted_msg = format!("[{}]: {}", nickname, message.trim());
+        stream.write_all( formatted_msg.as_bytes()).unwrap();
         stream.flush().unwrap();
         message.clear();
     }
