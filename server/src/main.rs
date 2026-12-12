@@ -21,14 +21,15 @@ fn main() {
 
 fn handle_client(mut stream: TcpStream) {
     let mut buffer = [0; 1024];
-    stream.read(&mut buffer)
-        .expect("Unable to get from client");
-
-    let request = String::from_utf8_lossy(&buffer[..]);
-    println!("Got response: {}", request);
-
-    let response = "Hello!";
-    stream.write(response.as_bytes())
-        .expect("Unable to send an response to client");
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                let request = String::from_utf8_lossy(&buffer[..n]);
+                println!("Got response: {}", request);
+            },
+            Err(_) => break,
+        }
+    }
 }
 
