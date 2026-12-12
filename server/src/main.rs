@@ -24,6 +24,7 @@ fn main() {
 
 fn handle_client(mut stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
     let mut buffer = [0; 1024];
+    let sender_addr = stream.peer_addr().unwrap();
     loop {
         match stream.read(&mut buffer) {
             Ok(0) => break,
@@ -33,7 +34,11 @@ fn handle_client(mut stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
 
                 let mut clients_list = clients.lock().unwrap();
                 for client in clients_list.iter_mut() {
-                    let _ = client.write_all(&buffer[..n]);
+                    if let Ok(addr) = client.peer_addr() {
+                        if sender_addr != addr {
+                            let _ = client.write_all(&buffer[..n]);
+                        }
+                    }
                 }
             },
             Err(_) => break,
