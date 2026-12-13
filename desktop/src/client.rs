@@ -1,6 +1,8 @@
 use std::io::prelude::*;
 use std::io::*;
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use eframe::egui;
 
 use core::protocol::{Message, MessageType};
 
@@ -16,7 +18,7 @@ impl ChatClient {
         Ok(Self {nickname, stream})
     }
 
-    pub fn start_listening(&self) -> std::io::Result<()> {
+    pub fn start_listening(&self, messages: Arc<Mutex<Vec<String>>>, ctx: egui::Context) -> std::io::Result<()> {
         let mut buffer = [0; 1024];
         let mut read_stream = self.stream.try_clone()?;
         std::thread::spawn(move || {
@@ -25,7 +27,11 @@ impl ChatClient {
                     Ok(0) => break,
                     Ok(n) => {
                         if let Ok(msg) = Message::unpack_from_bytes(&buffer[..n]) {
-                            println!("[{}]: {}", msg.nickname, msg.message);
+                            let formatted = format!("[{}]: {}", msg.nickname, msg.message);
+                            if let Ok(mut list) = messages.lock() {
+                                list.push(formatted);
+                            }
+                            ctx.request_repaint();
                         }
                     },
                     Err(_) => break,
@@ -34,21 +40,14 @@ impl ChatClient {
         });
         Ok(())
     }
-
-    pub fn run_input_loop(&mut self) -> std::io::Result<()> {
-        let mut message = String::new();
-        loop {
-            print!("Your message: ");
-            stdout().flush()?;
-            stdin().read_line(&mut message)?;
-            let packed_as_json_message = Message::new(message.trim().to_string(),
-                self.nickname.clone(),
-                MessageType::Text);
-            let bytes = packed_as_json_message.pack_as_bytes().unwrap();
-            //let formatted_msg = format!("[{}]: {}", self.nickname, message.trim());
-            self.stream.write_all(&bytes)?;
-            self.stream.flush()?;
-            message.clear();
-        }
+    pub fn send_message(&mut self, text: String) -> std::io::Result<()> {
+        let msg = Message::new(
+            text.trim().to_string(),
+            self.nickname.clone(),
+            MessageType::Text,
+        );
+        let bytes = msg.pack_as_bytes().unwrap();
+        self.stream.write_all(&bytes)?;
+        self.stream.flush()
     }
 }
