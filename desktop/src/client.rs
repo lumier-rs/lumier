@@ -2,6 +2,8 @@ use std::io::prelude::*;
 use std::io::*;
 use std::net::{TcpListener, TcpStream};
 
+use core::protocol::{Message, MessageType};
+
 pub struct ChatClient {
     nickname: String,
     stream: TcpStream,
@@ -22,8 +24,9 @@ impl ChatClient {
                 match read_stream.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let request = String::from_utf8_lossy(&buffer[..n]);
-                        println!("{}", request);
+                        if let Ok(msg) = Message::unpack_from_bytes(&buffer[..n]) {
+                            println!("[{}]: {}", msg.nickname, msg.message);
+                        }
                     },
                     Err(_) => break,
                 }
@@ -38,8 +41,12 @@ impl ChatClient {
             print!("Your message: ");
             stdout().flush()?;
             stdin().read_line(&mut message)?;
-            let formatted_msg = format!("[{}]: {}", self.nickname, message.trim());
-            self.stream.write_all( formatted_msg.as_bytes())?;
+            let packed_as_json_message = Message::new(message.trim().to_string(),
+                self.nickname.clone(),
+                MessageType::Text);
+            let bytes = packed_as_json_message.pack_as_bytes().unwrap();
+            //let formatted_msg = format!("[{}]: {}", self.nickname, message.trim());
+            self.stream.write_all(&bytes)?;
             self.stream.flush()?;
             message.clear();
         }

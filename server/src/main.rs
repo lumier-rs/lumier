@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use core::protocol::{Message, MessageType};
 
 fn main() {
     let listener = TcpListener::bind("127.0.0.1:8080").expect("Unable to bind an address");

@@ -1,2 +1,2 @@
 [workspace]
-members = ["desktop","server"]
+members = ["core","desktop","server"]
