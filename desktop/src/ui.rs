@@ -95,30 +95,36 @@ impl Lumier {
     }
 
     fn show_chat_screen(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("chat_input_panel").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                //ui.text_edit_singleline(&mut self.input_text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let send_button = ui.button("Send");
+                    ui.add_sized(ui.available_size(), egui::TextEdit::singleline(&mut self.input_text));
+                    if send_button.clicked() && !self.input_text.trim().is_empty() {
+                        if let Some(client) = &mut self.client {
+                            let text = self.input_text.trim().to_string();
+                            if client.send_message(text.clone()).is_ok() {
+                                if let Ok(mut list) = self.messages.lock() {
+                                    list.push(format!("[You]: {}", text)); 
+                                }
+                                self.input_text.clear();
+                            }
+                        }
+                    }
+                });
+                
+            });
+        });
+
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Chat");
             ui.separator();
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                 if let Ok(list) = self.messages.lock() {
                     for msg in list.iter() {
                         ui.label(msg);
-                    }
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.input_text);
-                let send_button = ui.button("Send");
-                if send_button.clicked() && !self.input_text.trim().is_empty() {
-                    if let Some(client) = &mut self.client {
-                        let text = self.input_text.trim().to_string();
-                        if client.send_message(text.clone()).is_ok() {
-                            if let Ok(mut list) = self.messages.lock() {
-                                list.push(format!("[You]: {}", text));
-                            }
-                            self.input_text.clear();
-                        }
                     }
                 }
             });
