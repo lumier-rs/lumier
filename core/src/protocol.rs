@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Message {
-    pub message: String,
+    pub message: Vec<u8>,
     pub nickname: String,
     //pub from: i64, // id
     //pub to: i64, // id
@@ -24,8 +24,17 @@ pub enum MessageType {
     VoiceMessage,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum Packet {
+    Handshake {
+        nickname: String,
+        public_key: [u8; 32]
+    },
+    Chat(Message),
+}
+
 impl Message {
-    pub fn new(message: String, nickname: String, /* from: i64, to: i64,*/ message_type: MessageType) -> Self {
+    pub fn new(message: Vec<u8>, nickname: String, /* from: i64, to: i64,*/ message_type: MessageType) -> Self {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         
         Self {
@@ -37,7 +46,9 @@ impl Message {
             message_type,
         }
     }
+}
 
+impl Packet {
     pub fn pack_as_bytes (&self) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec(self)
     }
