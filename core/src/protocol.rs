@@ -2,13 +2,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct UserInfo {
+    pub uuid: String,
+    pub nickname: String,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Message {
     pub message: Vec<u8>,
     pub nickname: String,
-    //pub from: i64, // id
-    //pub to: i64, // id
+    pub from_uuid: String,
+    pub to_uuid: String,
     pub timestamp: u64,
     pub message_type: MessageType,
 }
@@ -26,22 +31,38 @@ pub enum MessageType {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Packet {
+    Login {
+        nickname: String,
+        password: String
+    },
+    Register {
+        nickname: String,
+        password: String
+    },
+    AuthSuccess {
+        uuid: String,
+        nickname: String
+    },
+    AuthError (String),
+    UserList (Vec<UserInfo>),
     Handshake {
         nickname: String,
-        public_key: [u8; 32]
+        public_key: [u8; 32],
+        from_uuid: String,
+        to_uuid: String
     },
     Chat(Message),
 }
 
 impl Message {
-    pub fn new(message: Vec<u8>, nickname: String, /* from: i64, to: i64,*/ message_type: MessageType) -> Self {
+    pub fn new(message: Vec<u8>, nickname: String, from_uuid: String, to_uuid: String, message_type: MessageType) -> Self {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         
         Self {
             message, 
             nickname,
-            //from,
-            //to,
+            from_uuid,
+            to_uuid,
             timestamp,
             message_type,
         }

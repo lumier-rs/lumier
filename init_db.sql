@@ -1,0 +1,2 @@
+CREATE USER lumier WITH PASSWORD 'lumier';
+CREATE DATABASE lumier OWNER lumier;

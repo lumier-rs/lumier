@@ -5,6 +5,11 @@ edition = "2024"
 
 [dependencies]
 core = {path = "../core"}
+postgres = {version = "0.19.15", features= ["with-uuid-1"]}
+uuid = {version = "1.29.3", features = ["v4"]}
+sha2 = "0.11.3"
+hex = "0.4.3"
+dotenvy = "0.15.7"
 
 [[bin]]
 name = "server"
