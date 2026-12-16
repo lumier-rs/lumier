@@ -36,17 +36,19 @@ impl ChatClient {
     }
 
     pub fn start_listening(&self, messages: Arc<Mutex<Vec<String>>>, ctx: egui::Context) -> std::io::Result<()> {
-        let mut buffer = [0; 1024];
-        let mut read_stream = self.stream.try_clone()?;
+        let read_stream = self.stream.try_clone()?;
+        let mut reader = BufReader::new(read_stream);
+        let mut line = String::new();
         let keys = Arc::clone(&self.keys);
         let shared_key = Arc::clone(&self.shared_key);
         let nickname_clone = self.nickname.clone();
         std::thread::spawn(move || {
             loop {
-                match read_stream.read(&mut buffer) {
+                line.clear();
+                match reader.read_line(&mut line) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if let Ok(packet) = Packet::unpack_from_bytes(&buffer[..n]) {
+                        if let Ok(packet) = Packet::unpack_from_bytes(line.trim().as_bytes()) {
                             match packet {
                                 Packet::Handshake {
                                     nickname: peer_nickname,
@@ -64,8 +66,8 @@ impl ChatClient {
                                             public_key: keys.public_bytes(),
                                         };
                                         let bytes = packet.pack_as_bytes().unwrap();
-                                        read_stream.write_all(&bytes);
-                                        read_stream.flush();
+                                        let _ = reader.get_mut().write_all(&bytes);
+                                        let _ = reader.get_mut().flush();
                                     }
                                 }
                                 Packet::Chat(msg) => {

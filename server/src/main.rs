@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use core::protocol::{Message, MessageType};
@@ -23,21 +24,23 @@ fn main() {
     }
 }
 
-fn handle_client(mut stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
-    let mut buffer = [0; 1024];
-    let sender_addr = stream.peer_addr().unwrap();
+fn handle_client(stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let sender_addr = reader.get_ref().peer_addr().unwrap();
     loop {
-        match stream.read(&mut buffer) {
+        line.clear();
+        match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(n) => {
-                let request = String::from_utf8_lossy(&buffer[..n]);
-                println!("Got response: {}", request);
+                let request = String::from_utf8_lossy(line.as_bytes());
+                println!("Got packet: {}", line.trim());
 
                 let mut clients_list = clients.lock().unwrap();
                 for client in clients_list.iter_mut() {
                     if let Ok(addr) = client.peer_addr() {
                         if sender_addr != addr {
-                            let _ = client.write_all(&buffer[..n]);
+                            let _ = client.write_all(line.as_bytes());
                         }
                     }
                 }
@@ -45,5 +48,7 @@ fn handle_client(mut stream: TcpStream, clients: Arc<Mutex<Vec<TcpStream>>>) {
             Err(_) => break,
         }
     }
+    let mut clients_list = clients.lock().unwrap();
+    clients_list.retain(|c| c.peer_addr().map(|a| a != sender_addr).unwrap_or(false));
 }
 

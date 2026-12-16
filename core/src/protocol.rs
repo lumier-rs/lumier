@@ -50,7 +50,9 @@ impl Message {
 
 impl Packet {
     pub fn pack_as_bytes (&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+        let mut bytes = serde_json::to_vec(self)?;
+        bytes.push(b'\n');
+        Ok(bytes)
     }
 
     pub fn unpack_from_bytes (bytes: &[u8]) -> Result<Self, serde_json::Error> {
