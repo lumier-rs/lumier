@@ -10,36 +10,47 @@ use core::protocol::{Message, MessageType, Packet, UserInfo};
 
 pub struct ChatClient {
     pub my_uuid: Arc<Mutex<Option<String>>>,
-    pub nickname: String,
-    stream: TcpStream,
+    pub nickname: Arc<Mutex<String>>,
+    write_stream: Arc<Mutex<TcpStream>>,
+    read_stream: TcpStream,
     keys: Arc<CryptoKeys>,
     shared_keys: Arc<Mutex<HashMap<String, [u8; 32]>>>,
+    pub my_friend_code: Arc<Mutex<Option<String>>>,
 }
 
 impl ChatClient {
     pub fn connect(nickname: String, address: String) -> std::io::Result<Self> {
         let stream = TcpStream::connect(&address)?;
-        let keys = CryptoKeys::new();
-        let shared_keys = Arc::new(Mutex::new(HashMap::new()));
-        let my_uuid = Arc::new(Mutex::new(None));
+        let read_stream = stream.try_clone()?;
         println!("Client is connecting to {}", address);
         Ok(Self {
-            my_uuid,
-            nickname,
-            stream,
-            keys: Arc::new(keys),
-            shared_keys,
+            my_uuid: Arc::new(Mutex::new(None)),
+            nickname: Arc::new(Mutex::new(nickname)),
+            write_stream: Arc::new(Mutex::new(stream)),
+            read_stream,
+            keys: Arc::new(CryptoKeys::new()),
+            shared_keys: Arc::new(Mutex::new(HashMap::new())),
+            my_friend_code: Arc::new(Mutex::new(None)),
         })
     }
 
-    pub fn start_listening(&self, online_users: Arc<Mutex<Vec<UserInfo>>>, chats: Arc<Mutex<HashMap<String, Vec<String>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
-        let read_stream = self.stream.try_clone()?;
+    fn send_packet(&self, packet: &Packet) -> std::io::Result<()> {
+        let bytes = packet.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let mut stream = self.write_stream.lock().unwrap();
+        stream.write_all(&bytes)?;
+        stream.flush()
+    }
+
+    pub fn start_listening(&self, contacts: Arc<Mutex<Vec<UserInfo>>>, pending_requests: Arc<Mutex<Vec<UserInfo>>>, friend_error: Arc<Mutex<Option<String>>>, chats: Arc<Mutex<HashMap<String, Vec<String>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
+        let read_stream = self.read_stream.try_clone()?;
         let mut reader = BufReader::new(read_stream);
+        let write_stream = Arc::clone(&self.write_stream);
         let mut line = String::new();
         let keys = Arc::clone(&self.keys);
         let shared_keys = Arc::clone(&self.shared_keys);
         let my_uuid = Arc::clone(&self.my_uuid);
         let nickname_clone = self.nickname.clone();
+        let my_friend_code = Arc::clone(&self.my_friend_code);
         std::thread::spawn(move || {
             loop {
                 line.clear();
@@ -53,20 +64,24 @@ impl ChatClient {
                                     public_key,
                                     from_uuid,
                                     to_uuid,
+                                    is_reply,
                                 } => {
                                     let secret = keys.derive_shared_key(public_key);
-                                    let is_new = shared_keys.lock().unwrap().insert(from_uuid.clone(), secret).is_none();
-                                    if is_new {
+                                    shared_keys.lock().unwrap().insert(from_uuid.clone(), secret);
+                                    if !is_reply {
                                         if let Some(my_id) = my_uuid.lock().unwrap().clone() {
-                                            let packet = Packet::Handshake {
-                                                nickname: nickname_clone.clone(),
+                                            let reply = Packet::Handshake {
+                                                nickname: nickname_clone.lock().unwrap().clone(),
                                                 public_key: keys.public_bytes(),
                                                 from_uuid: my_id,
                                                 to_uuid: from_uuid,
+                                                is_reply: true,
                                             };
-                                        let bytes = packet.pack_as_bytes().unwrap();
-                                        let _ = reader.get_mut().write_all(&bytes);
-                                        let _ = reader.get_mut().flush();
+                                            if let Ok(bytes) = reply.pack_as_bytes() {
+                                                let mut stream = write_stream.lock().unwrap();
+                                                let _ = stream.write_all(&bytes);
+                                                let _ = stream.flush();
+                                            }
                                         }
                                     }
                                 },
@@ -81,17 +96,23 @@ impl ChatClient {
                                     };
                                     chats.lock().unwrap().entry(msg.from_uuid).or_default().push(formatted);
                                 },
-                                Packet::AuthSuccess { uuid, ..} => {
-                                    online_users.lock().unwrap().retain(|u| u.uuid != uuid);
+                                Packet::AuthSuccess { uuid, nickname, friend_code, ..} => {
                                     *my_uuid.lock().unwrap() = Some(uuid);
+                                    *nickname_clone.lock().unwrap() = nickname;
+                                    *my_friend_code.lock().unwrap() = Some(friend_code);
                                 },
                                 Packet::AuthError(err) => {
                                     *auth_error.lock().unwrap() = Some(err);
                                 },
-                                Packet::UserList(list) => {
-                                    let my_id = my_uuid.lock().unwrap().clone();
-                                    *online_users.lock().unwrap() = list.into_iter().filter(|u| Some(&u.uuid) != my_id.as_ref()).collect();
+                                Packet::ContactList(list) => {
+                                    *contacts.lock().unwrap() = list;
                                 },
+                                Packet::PendingRequests(list) => {
+                                    *pending_requests.lock().unwrap() = list;
+                                },
+                                Packet::FriendError(err) => {
+                                    *friend_error.lock().unwrap() = Some(err);
+                                }
                                 _ => {},
                             }
                             ctx.request_repaint();
@@ -109,48 +130,43 @@ impl ChatClient {
         let key_opt = self.shared_keys.lock().unwrap().get(&to_uuid).copied();
         if let Some(key) = key_opt {
             let encrypted = core::crypto::encrypt(text.trim(), &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
-            let msg = Message::new(encrypted, self.nickname.clone(), my_id, to_uuid, MessageType::Text);
-            let packet = Packet::Chat(msg);
-            let bytes = packet.pack_as_bytes().unwrap();
-            self.stream.write_all(&bytes)?;
-            self.stream.flush()
+            let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, MessageType::Text);
+            self.send_packet(&Packet::Chat(msg))
         } else {
             Err(Error::new(ErrorKind::NotConnected, "No peer key yet"))
         }
     }
 
-    pub fn send_auth(&mut self, is_register: bool, password: String) -> std::io::Result<()> {
-        let packet = if is_register {
-            Packet::Register {
-                nickname: self.nickname.clone(),
-                password,
-            }
-        } else {
-            Packet::Login {
-                nickname: self.nickname.clone(),
-                password,
-            }
-        };
-        let bytes = packet.pack_as_bytes().unwrap();
-        let _ = self.stream.write_all(&bytes);
-        let _ = self.stream.flush();
-        Ok(())
+    pub fn send_login(&mut self, tag: String, password: String) -> std::io::Result<()> {
+        self.send_packet(&Packet::Login {tag, password})
+    }
+
+    pub fn send_register(&mut self, tag: String, nickname: String, password: String) -> std::io::Result<()> {
+        self.send_packet(&Packet::Register { tag, nickname, password })
     }
 
     pub fn start_chat_with(&mut self, peer_uuid: String) -> std::io::Result<()> {
-        if !self.shared_keys.lock().unwrap().contains_key(&peer_uuid) {
-            if let Some(my_id) = self.my_uuid.lock().unwrap().clone() {
-                let packet = Packet::Handshake {
-                    nickname: self.nickname.clone(),
-                    public_key: self.keys.public_bytes(),
-                    from_uuid: my_id,
-                    to_uuid: peer_uuid,
-                };
-                let bytes = packet.pack_as_bytes().unwrap();
-                self.stream.write_all(&bytes)?;
-                self.stream.flush()?;
-            }
+        if let Some(my_id) = self.my_uuid.lock().unwrap().clone() {
+            self.send_packet(&Packet::Handshake {
+                nickname: self.nickname.lock().unwrap().clone(),
+                public_key: self.keys.public_bytes(),
+                from_uuid: my_id,
+                to_uuid: peer_uuid,
+                is_reply: false,
+            })?;
         }
         Ok(())
+    }
+
+    pub fn send_friend_request(&mut self, code: String) -> std::io::Result<()> {
+        self.send_packet(&Packet::SendFriendRequest(code))
+    }
+
+    pub fn accept_friend_request(&mut self, requester_uuid: String) -> std::io::Result<()> {
+        self.send_packet(&Packet::AcceptFriendRequest(requester_uuid))
+    }
+
+    pub fn remove_contact(&mut self, other_uuid: String) -> std::io::Result<()> {
+        self.send_packet(&Packet::RemoveContact((other_uuid)))
     }
 }

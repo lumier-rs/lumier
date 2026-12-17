@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub struct UserInfo {
     pub uuid: String,
     pub nickname: String,
+    pub tag: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -32,16 +33,19 @@ pub enum MessageType {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Packet {
     Login {
-        nickname: String,
+        tag: String,
         password: String
     },
     Register {
+        tag: String,
         nickname: String,
         password: String
     },
     AuthSuccess {
         uuid: String,
-        nickname: String
+        tag: String,
+        nickname: String,
+        friend_code: String
     },
     AuthError (String),
     UserList (Vec<UserInfo>),
@@ -49,9 +53,16 @@ pub enum Packet {
         nickname: String,
         public_key: [u8; 32],
         from_uuid: String,
-        to_uuid: String
+        to_uuid: String,
+        is_reply: bool,
     },
     Chat(Message),
+    SendFriendRequest(String),
+    AcceptFriendRequest(String),
+    RemoveContact(String),
+    FriendError(String),
+    ContactList(Vec<UserInfo>),
+    PendingRequests(Vec<UserInfo>),
 }
 
 impl Message {

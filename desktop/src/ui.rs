@@ -1,3 +1,4 @@
+use eframe::egui::class;
 use eframe::{App, egui};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -8,14 +9,19 @@ use core::protocol::UserInfo;
 #[derive(Default)]
 pub struct Lumier {
     screen: AppScreen,
+    sidebar_tab: SidebarTab,
     client: Option<ChatClient>,
     login_address: String,
-    login_nickname: String,
+    login_tag: String,
     login_password: String,
     register_address: String,
     register_nickname: String,
+    register_tag: String,
     register_password: String,
-    online_users: Arc<Mutex<Vec<UserInfo>>>,
+    contacts: Arc<Mutex<Vec<UserInfo>>>,
+    pending_requests: Arc<Mutex<Vec<UserInfo>>>,
+    friend_code_input: String,
+    friend_error: Arc<Mutex<Option<String>>>,
     chats: Arc<Mutex<HashMap<String, Vec<String>>>>,
     auth_error: Arc<Mutex<Option<String>>>,
     selected_peer: Option<UserInfo>,
@@ -29,6 +35,14 @@ enum AppScreen {
     Auth_Register,
     Chat,
 }
+
+#[derive(Default, PartialEq)]
+enum SidebarTab {
+    #[default]
+    Chats,
+    Friends,
+}
+
 impl Lumier {
     fn show_auth_login_screen(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
@@ -39,9 +53,9 @@ impl Lumier {
                     .labelled_by(addr_label.id);
             });
             ui.horizontal(|ui| {
-                let nick_label = ui.label("Nickname: ");
-                ui.text_edit_singleline(&mut self.login_nickname)
-                    .labelled_by(nick_label.id);
+                let tag_label = ui.label("Tag: ");
+                ui.text_edit_singleline(&mut self.login_tag)
+                    .labelled_by(tag_label.id);
             });
             ui.horizontal(|ui| {
                 let pass_label = ui.label("Password: ");
@@ -58,15 +72,17 @@ impl Lumier {
                 *self.auth_error.lock().unwrap() = None;
                 self.client = None;
                 if let Ok(mut client) =
-                    ChatClient::connect(self.login_nickname.clone(), self.login_address.clone())
+                    ChatClient::connect(self.login_tag.clone(), self.login_address.clone())
                 {
                     let _ = client.start_listening(
-                        Arc::clone(&self.online_users),
+                        Arc::clone(&self.contacts),
+                        Arc::clone(&self.pending_requests),
+                        Arc::clone(&self.friend_error),
                         Arc::clone(&self.chats),
                         Arc::clone(&self.auth_error),
                         ui.ctx().clone(),
                     );
-                    let _ = client.send_auth(false, self.login_password.clone());
+                    let _ = client.send_login(self.login_tag.clone(), self.login_password.clone());
                     self.client = Some(client);
                 } else {
                     *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
@@ -88,6 +104,11 @@ impl Lumier {
                     .labelled_by(addr_label.id);
             });
             ui.horizontal(|ui| {
+                let tag_label = ui.label("Tag: ");
+                ui.text_edit_singleline(&mut self.register_tag)
+                    .labelled_by(tag_label.id);
+            });
+            ui.horizontal(|ui| {
                 let nick_label = ui.label("Nickname: ");
                 ui.text_edit_singleline(&mut self.register_nickname)
                     .labelled_by(nick_label.id);
@@ -107,17 +128,20 @@ impl Lumier {
                 self.screen = AppScreen::Auth_Login;
             } else if register_button.clicked() {
                 *self.auth_error.lock().unwrap() = None;
+                self.client = None;
                 if let Ok(mut client) = ChatClient::connect(
                     self.register_nickname.clone(),
                     self.register_address.clone(),
                 ) {
                     let _ = client.start_listening(
-                        Arc::clone(&self.online_users),
+                         Arc::clone(&self.contacts),
+                        Arc::clone(&self.pending_requests),
+                        Arc::clone(&self.friend_error),
                         Arc::clone(&self.chats),
                         Arc::clone(&self.auth_error),
                         ui.ctx().clone(),
                     );
-                    let _ = client.send_auth(true, self.register_password.clone());
+                    let _ = client.send_register(self.register_tag.clone(), self.register_nickname.clone(), self.register_password.clone());
                     self.client = Some(client);
                 } else {
                     *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
@@ -129,27 +153,100 @@ impl Lumier {
     }
 
     fn show_chat_screen(&mut self, ui: &mut egui::Ui) {
+        if let Some(peer) = &self.selected_peer {
+            let still_friend = self.contacts.lock().unwrap().iter().any(|u| u.uuid == peer.uuid);
+            if !still_friend {
+                self.selected_peer = None;
+            }
+        }
         egui::Panel::left("users_panel")
-            .resizable(true)
+            .resizable(true).default_size(240.0)
             .show(ui, |ui| {
-                ui.heading("Users");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Chats, "Chats");
+                    let req_count = self.pending_requests.lock().unwrap().len();
+                    let friends_label = if req_count > 0 {
+                        format!("Friends ({})", req_count)
+                    } else {
+                        "Friends".to_string()
+                    };
+                    ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Friends, friends_label);
+                });
                 ui.separator();
-                let users = self.online_users.lock().unwrap().clone();
-                for user in users {
-                    let is_selected = self
-                        .selected_peer
-                        .as_ref()
-                        .map(|p| p.uuid == user.uuid)
-                        .unwrap_or(false);
-                    let user_label = ui.selectable_label(is_selected, &user.nickname);
-                    if user_label.clicked() {
-                        self.selected_peer = Some(user.clone());
-                        if let Some(client) = &mut self.client {
-                            let _ = client.start_chat_with(user.uuid);
+                match self.sidebar_tab {
+                    SidebarTab::Chats => {
+                        let contacts = self.contacts.lock().unwrap().clone();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for user in contacts {
+                                let is_selected = self.selected_peer.as_ref().map(|p| p.uuid == user.uuid).unwrap_or(false);
+                                let label = format!("{} (@{})", user.nickname, user.tag);
+                                if ui.selectable_label(is_selected, label).clicked() {
+                                    self.selected_peer = Some(user.clone());
+                                    if let Some(client) = &mut self.client {
+                                        let _ = client.start_chat_with(user.uuid);
+                                    }
+                                }
+                            }
+                        });
+                    },
+                    SidebarTab::Friends => {
+                        if let Some(client) = &self.client {
+                            if let Some(code) = client.my_friend_code.lock().unwrap().as_ref() {
+                                ui.label(format!("My code: {}", code));
+                            }
                         }
-                    }
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.friend_code_input);
+                            if ui.button("Add").clicked() && !self.friend_code_input.trim().is_empty() {
+                                if let Some(client) = &mut self.client {
+                                    let _ = client.send_friend_request(self.friend_code_input.clone());
+                                    self.friend_code_input.clear();
+                                }
+                            }
+                        });
+                        if let Some(err) = self.friend_error.lock().unwrap().as_ref() {
+                            ui.colored_label(egui::Color32::RED, err);
+                        }
+                        ui.separator();
+
+                        let pending = self.pending_requests.lock().unwrap().clone();
+                        if !pending.is_empty() {
+                            ui.heading("Requests");
+                            for req in pending {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{} (@{})", req.nickname, req.tag));
+                                    if ui.button("Accept").clicked() {
+                                        if let Some(client) = &mut self.client {
+                                            let _ = client.accept_friend_request(req.uuid.clone());
+                                        }
+                                    }
+                                    if ui.button("Decline").clicked() {
+                                        if let Some(client) = &mut self.client {
+                                            let _ = client.remove_contact(req.uuid);
+                                        }
+                                    }
+                                });
+                            }
+                            ui.separator();
+                        }
+
+                        ui.heading("My Friends");
+                        let contacts = self.contacts.lock().unwrap().clone();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for friend in contacts {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{} (@{})", friend.nickname, friend.tag));
+                                    if ui.button("Remove").clicked() {
+                                        if let Some(client) = &mut self.client {
+                                            let _ = client.remove_contact(friend.uuid);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    },
                 }
-            });
+            });    
         egui::Panel::bottom("chat_input_panel").show(ui, |ui| {
             ui.horizontal(|ui| {
                 //ui.text_edit_singleline(&mut self.input_text);
