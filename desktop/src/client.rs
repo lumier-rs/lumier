@@ -16,6 +16,7 @@ pub struct ChatClient {
     keys: Arc<CryptoKeys>,
     shared_keys: Arc<Mutex<HashMap<String, [u8; 32]>>>,
     pub my_friend_code: Arc<Mutex<Option<String>>>,
+    peers_path: String,
 }
 
 impl ChatClient {
@@ -25,7 +26,9 @@ impl ChatClient {
         let read_stream = stream.try_clone()?;
         let _ = std::fs::create_dir_all("lumier_keys");
         let key_path = format!("lumier_keys/{}.key", nickname.trim().trim_start_matches('@').to_lowercase());
+        let peers_path = format!("lumier_keys/{}_peers.json", nickname.trim().trim_start_matches('@').to_lowercase());
         let keys = Arc::new(CryptoKeys::load_or_create(std::path::Path::new(&key_path)));
+        let initial_peers = std::fs::read_to_string(&peers_path).ok().and_then(|s| serde_json::from_str::<HashMap<String, [u8; 32]>>(&s).ok()).unwrap_or_default();
         println!("Client is connecting to {}", address);
         Ok(Self {
             my_uuid: Arc::new(Mutex::new(None)),
@@ -33,8 +36,9 @@ impl ChatClient {
             write_stream: Arc::new(Mutex::new(stream)),
             read_stream,
             keys,
-            shared_keys: Arc::new(Mutex::new(HashMap::new())),
+            shared_keys: Arc::new(Mutex::new(initial_peers)),
             my_friend_code: Arc::new(Mutex::new(None)),
+            peers_path,
         })
     }
 
@@ -55,6 +59,7 @@ impl ChatClient {
         let my_uuid = Arc::clone(&self.my_uuid);
         let nickname_clone = self.nickname.clone();
         let my_friend_code = Arc::clone(&self.my_friend_code);
+        let peers_path = self.peers_path.clone();
         std::thread::spawn(move || {
             loop {
                 line.clear();
@@ -72,6 +77,11 @@ impl ChatClient {
                                 } => {
                                     let secret = keys.derive_shared_key(public_key);
                                     shared_keys.lock().unwrap().insert(from_uuid.clone(), secret);
+                                    if let Ok(guard) = shared_keys.lock() {
+                                        if let Ok(json) = serde_json::to_string(&*guard) {
+                                            let _ = std::fs::write(&peers_path, json);
+                                        }
+                                    }
                                     if let Ok(hist_bytes) = Packet::GetHistory(from_uuid.clone()).pack_as_bytes() {
                                         let mut stream = write_stream.lock().unwrap();
                                         let _ = stream.write_all(&hist_bytes);
