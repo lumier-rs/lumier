@@ -20,15 +20,19 @@ pub struct ChatClient {
 
 impl ChatClient {
     pub fn connect(nickname: String, address: String) -> std::io::Result<Self> {
+        
         let stream = TcpStream::connect(&address)?;
         let read_stream = stream.try_clone()?;
+        let _ = std::fs::create_dir_all("lumier_keys");
+        let key_path = format!("lumier_keys/{}.key", nickname.trim().trim_start_matches('@').to_lowercase());
+        let keys = Arc::new(CryptoKeys::load_or_create(std::path::Path::new(&key_path)));
         println!("Client is connecting to {}", address);
         Ok(Self {
             my_uuid: Arc::new(Mutex::new(None)),
             nickname: Arc::new(Mutex::new(nickname)),
             write_stream: Arc::new(Mutex::new(stream)),
             read_stream,
-            keys: Arc::new(CryptoKeys::new()),
+            keys,
             shared_keys: Arc::new(Mutex::new(HashMap::new())),
             my_friend_code: Arc::new(Mutex::new(None)),
         })
@@ -68,19 +72,26 @@ impl ChatClient {
                                 } => {
                                     let secret = keys.derive_shared_key(public_key);
                                     shared_keys.lock().unwrap().insert(from_uuid.clone(), secret);
+                                    if let Ok(hist_bytes) = Packet::GetHistory(from_uuid.clone()).pack_as_bytes() {
+                                        let mut stream = write_stream.lock().unwrap();
+                                        let _ = stream.write_all(&hist_bytes);
+                                        let _ = stream.flush();
+                                    }
                                     if !is_reply {
                                         if let Some(my_id) = my_uuid.lock().unwrap().clone() {
                                             let reply = Packet::Handshake {
                                                 nickname: nickname_clone.lock().unwrap().clone(),
                                                 public_key: keys.public_bytes(),
                                                 from_uuid: my_id,
-                                                to_uuid: from_uuid,
+                                                to_uuid: from_uuid.clone(),
                                                 is_reply: true,
                                             };
                                             if let Ok(bytes) = reply.pack_as_bytes() {
-                                                let mut stream = write_stream.lock().unwrap();
-                                                let _ = stream.write_all(&bytes);
-                                                let _ = stream.flush();
+                                                if let Ok(hist_bytes) = Packet::GetHistory(from_uuid.clone()).pack_as_bytes() {
+                                                    let mut stream = write_stream.lock().unwrap();
+                                                    let _ = stream.write_all(&bytes);
+                                                    let _ = stream.flush();
+                                                }
                                             }
                                         }
                                     }
@@ -112,7 +123,29 @@ impl ChatClient {
                                 },
                                 Packet::FriendError(err) => {
                                     *friend_error.lock().unwrap() = Some(err);
-                                }
+                                },
+                                Packet::History { peer_uuid, messages } => {
+                                    let key_opt = shared_keys.lock().unwrap().get(&peer_uuid).copied();
+                                    let my_id = my_uuid.lock().unwrap().clone().unwrap_or_default();
+                                    let peer_name = contacts.lock().unwrap().iter().find(|u| u.uuid == peer_uuid).map(|u| u.nickname.clone()).unwrap_or_else(|| "Peer".to_string());
+                                    let mut decrypted_list = Vec::new();
+                                    for msg in messages {
+                                        let sender = if msg.from_uuid == my_id {
+                                            "[You]"
+                                        } else {
+                                            &peer_name
+                                        };
+                                        let line = match key_opt {
+                                            Some(key) => match core::crypto::decrypt(&msg.message, &key) {
+                                                Ok(text) => format!("{}: {}", sender, text),
+                                                Err(_) => "[System]: Failed to decrypt history message".to_string(),
+                                            },
+                                            None => "[System]: Waiting for peer key to decrypt history...".to_string(),
+                                        };
+                                        decrypted_list.push(line);
+                                    }
+                                    chats.lock().unwrap().insert(peer_uuid, decrypted_list);
+                                },
                                 _ => {},
                             }
                             ctx.request_repaint();
@@ -151,9 +184,10 @@ impl ChatClient {
                 nickname: self.nickname.lock().unwrap().clone(),
                 public_key: self.keys.public_bytes(),
                 from_uuid: my_id,
-                to_uuid: peer_uuid,
+                to_uuid: peer_uuid.clone(),
                 is_reply: false,
             })?;
+            self.send_packet(&Packet::GetHistory(peer_uuid))?;
         }
         Ok(())
     }

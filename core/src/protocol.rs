@@ -63,6 +63,11 @@ pub enum Packet {
     FriendError(String),
     ContactList(Vec<UserInfo>),
     PendingRequests(Vec<UserInfo>),
+    GetHistory(String),
+    History {
+        peer_uuid: String, 
+        messages: Vec<Message>
+    },
 }
 
 impl Message {

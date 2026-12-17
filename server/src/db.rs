@@ -73,6 +73,11 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_messages(&mut self, from_uuid: Uuid, to_uuid: Uuid) -> Result<Vec<(Uuid, Uuid, Vec<u8>, i64)>, postgres::Error> {
+        let rows = self.client.query("SELECT from_uuid, to_uuid, ciphertext, created_at FROM messages WHERE (from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1) ORDER BY created_at ASC", &[&from_uuid, &to_uuid])?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+    }
+
     pub fn send_friend_request(&mut self, my_uuid: Uuid, code: &str) -> Result<Uuid, String> {
         let clean_code = code.trim().to_uppercase();
         let friend_uuid = self.client.query_opt("SELECT uuid FROM users WHERE friend_code = $1", &[&clean_code]);

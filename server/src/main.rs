@@ -196,6 +196,27 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                     }
                                 }
                             },
+                            Packet::GetHistory(peer_uuid_str) => {
+                                if let Some(ref uid_str) = current_uuid {
+                                    if let (Ok(my_uuid), Ok(peer_uuid)) = (
+                                        uuid::Uuid::parse_str(uid_str),
+                                        uuid::Uuid::parse_str(&peer_uuid_str),
+                                    ) {
+                                        let rows = db.lock().unwrap().get_messages(my_uuid, peer_uuid).unwrap_or_default();
+                                        let messages: Vec<Message> = rows.into_iter().map(|(from, to, ciphertext,ts)| Message{
+                                            message: ciphertext,
+                                            nickname: String::new(),
+                                            from_uuid: from.to_string(),
+                                            to_uuid: to.to_string(),
+                                            timestamp: ts as u64,
+                                            message_type: MessageType::Text,
+                                        }).collect();
+                                        let bytes = Packet::History { peer_uuid: peer_uuid_str, messages }.pack_as_bytes().unwrap();
+                                        let _ = reader.get_mut().write_all(&bytes);
+                                        let _ = reader.get_mut().flush();
+                                    }
+                                }
+                            }
                             _ => {},
                         }
                     },

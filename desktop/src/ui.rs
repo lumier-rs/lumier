@@ -130,7 +130,7 @@ impl Lumier {
                 *self.auth_error.lock().unwrap() = None;
                 self.client = None;
                 if let Ok(mut client) = ChatClient::connect(
-                    self.register_nickname.clone(),
+                    self.register_tag.clone(),
                     self.register_address.clone(),
                 ) {
                     let _ = client.start_listening(

@@ -25,6 +25,21 @@ impl CryptoKeys {
         let peer_public = PublicKey::from(peer_public_bytes);
         self.secret.diffie_hellman(&peer_public).to_bytes()
     }
+
+    pub fn load_or_create(path: &std::path::Path) -> Self {
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.len() == 32 {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                let secret = StaticSecret::from(arr);
+                let public = PublicKey::from(&secret);
+                return Self{secret, public};
+            }
+        }
+        let keys = Self::new();
+        let _ = std::fs::write(path, keys.secret.to_bytes());
+        keys
+    }
 }
 
 pub fn encrypt(text: &str, shared_key: &[u8; 32]) -> Result<Vec<u8>, chacha20poly1305::Error>{
