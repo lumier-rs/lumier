@@ -63,6 +63,26 @@ pub fn decrypt(data: &[u8], shared_key: &[u8; 32]) -> Result<String, chacha20pol
     }
 }
 
+pub fn encrypt_bytes(data: &[u8], shared_key: &[u8; 32]) -> Result<Vec<u8>, chacha20poly1305::Error> {
+    let cipher = ChaCha20Poly1305::new(shared_key.into());
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let mut ciphertext = cipher.encrypt(&nonce, data)?;
+    let mut result = nonce.to_vec();
+    result.append(&mut ciphertext);
+    Ok(result)
+}
+
+pub fn decrypt_bytes(data: &[u8], shared_key: &[u8; 32]) -> Result<Vec<u8>, chacha20poly1305::Error> {
+    if data.len() >= 12 {
+        let (nonce_bytes, ciphertext) = data.split_at(12);
+        let nonce = Nonce::from_slice(nonce_bytes);
+        let cipher = ChaCha20Poly1305::new(shared_key.into());
+        cipher.decrypt(nonce, ciphertext)
+    } else {
+        Err(chacha20poly1305::Error)
+    }
+}
+
 #[cfg(test)] 
 mod tests {
     use super::*;

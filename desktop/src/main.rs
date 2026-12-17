@@ -23,7 +23,8 @@ fn init_ui () -> eframe::Result {
     eframe::run_native(
         "Login Window",
         options,
-        Box::new(|_cc| {
+        Box::new(|cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::<Lumier>::default())
         }),
     )

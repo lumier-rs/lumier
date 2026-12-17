@@ -28,7 +28,8 @@ impl Database {
                 from_uuid UUID NOT NULL,
                 to_uuid UUID NOT NULL,
                 ciphertext BYTEA NOT NULL,
-                created_at BIGINT NOT NULL
+                created_at BIGINT NOT NULL,
+                msg_type VARCHAR(16) NOT NULL DEFAULT 'Text'
             );
             
         ")?;
@@ -68,14 +69,14 @@ impl Database {
         }
     }
 
-    pub fn save_message(&mut self, from_uuid: Uuid, to_uuid: Uuid, ciphertext: &[u8], created_at: i64) -> Result<(), postgres::Error> {
-        self.client.execute("INSERT INTO messages (from_uuid, to_uuid, ciphertext, created_at) VALUES ($1, $2, $3, $4)", &[&from_uuid, &to_uuid, &ciphertext, &created_at])?;
+    pub fn save_message(&mut self, from_uuid: Uuid, to_uuid: Uuid, ciphertext: &[u8], created_at: i64, msg_type: &str) -> Result<(), postgres::Error> {
+        self.client.execute("INSERT INTO messages (from_uuid, to_uuid, ciphertext, created_at, msg_type) VALUES ($1, $2, $3, $4, $5)", &[&from_uuid, &to_uuid, &ciphertext, &created_at, &msg_type])?;
         Ok(())
     }
 
-    pub fn get_messages(&mut self, from_uuid: Uuid, to_uuid: Uuid) -> Result<Vec<(Uuid, Uuid, Vec<u8>, i64)>, postgres::Error> {
-        let rows = self.client.query("SELECT from_uuid, to_uuid, ciphertext, created_at FROM messages WHERE (from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1) ORDER BY created_at ASC", &[&from_uuid, &to_uuid])?;
-        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+    pub fn get_messages(&mut self, from_uuid: Uuid, to_uuid: Uuid) -> Result<Vec<(Uuid, Uuid, Vec<u8>, i64, String)>, postgres::Error> {
+        let rows = self.client.query("SELECT from_uuid, to_uuid, ciphertext, created_at, msg_type FROM messages WHERE (from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1) ORDER BY created_at ASC", &[&from_uuid, &to_uuid])?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect())
     }
 
     pub fn send_friend_request(&mut self, my_uuid: Uuid, code: &str) -> Result<Uuid, String> {

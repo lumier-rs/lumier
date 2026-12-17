@@ -144,6 +144,7 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         to,
                                         &msg.message,
                                         msg.timestamp as i64,
+                                        &format!("{:?}", msg.message_type),
                                     );
                                     if let Ok(mut map) = clients.lock() {
                                         if let Some(target) = map.get_mut(&msg.to_uuid) {
@@ -203,13 +204,23 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         uuid::Uuid::parse_str(&peer_uuid_str),
                                     ) {
                                         let rows = db.lock().unwrap().get_messages(my_uuid, peer_uuid).unwrap_or_default();
-                                        let messages: Vec<Message> = rows.into_iter().map(|(from, to, ciphertext,ts)| Message{
-                                            message: ciphertext,
-                                            nickname: String::new(),
-                                            from_uuid: from.to_string(),
-                                            to_uuid: to.to_string(),
-                                            timestamp: ts as u64,
-                                            message_type: MessageType::Text,
+                                        let messages: Vec<Message> = rows.into_iter().map(|(from, to, ciphertext,ts, m_type)| {
+                                            let message_type = match m_type.as_str() {
+                                                "Image" => MessageType::Image,
+                                                "Audio" => MessageType::Audio,
+                                                "Video" => MessageType::Video,
+                                                "Sticker" => MessageType::Sticker,
+                                                "File" => MessageType::File,
+                                                _ => MessageType::Text,
+                                            };
+                                            Message{
+                                                message: ciphertext,
+                                                nickname: String::new(),
+                                                from_uuid: from.to_string(),
+                                                to_uuid: to.to_string(),
+                                                timestamp: ts as u64,
+                                                message_type,
+                                            }
                                         }).collect();
                                         let bytes = Packet::History { peer_uuid: peer_uuid_str, messages }.pack_as_bytes().unwrap();
                                         let _ = reader.get_mut().write_all(&bytes);

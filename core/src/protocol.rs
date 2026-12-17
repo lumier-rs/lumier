@@ -20,6 +20,12 @@ pub struct Message {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Attachment {
+    pub file_name: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum MessageType {
     Text,
     Image,
@@ -29,6 +35,7 @@ pub enum MessageType {
     Audio,
     VoiceMessage,
 }
+
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Packet {

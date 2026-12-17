@@ -19,6 +19,54 @@ pub struct ChatClient {
     peers_path: String,
 }
 
+#[derive(Clone, Debug)]
+pub enum ChatItem {
+    Text(String),
+    Sticker {sender: String, code: String},
+    Media {sender: String, kind: String, file_name: String, path: String},
+}
+
+fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
+    match msg.message_type {
+        MessageType::Text => match core::crypto::decrypt(&msg.message, key) {
+            Ok(text) => ChatItem::Text(format!("{}: {}", sender, text)),
+            Err(_) => ChatItem::Text("[System]: Failed to decrypt message".to_string()),
+        },
+        MessageType::Sticker => match core::crypto::decrypt_bytes(&msg.message, key) {
+            Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
+                Ok(att) => {
+                    let _ = std::fs::create_dir_all("lumier_downloads");
+                    let save_path = format!("lumier_downloads/{}", att.file_name);
+                    let _ = std::fs::write(&save_path, &att.data);
+                    ChatItem::Sticker { sender: sender.to_string(), code: save_path }
+                }
+                Err(_) => ChatItem::Text("[System]: Corrupted sticker".to_string()),
+            },
+            Err(_) => ChatItem::Text("[System]: Failed to decrypt sticker".to_string()),
+        },
+        MessageType::Image | MessageType::Video | MessageType::File => {
+            match core::crypto::decrypt_bytes(&msg.message, key) {
+                Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
+                    Ok(att) => {
+                        let _ = std::fs::create_dir_all("lumier_downloads");
+                        let save_path = format!("lumier_downloads/{}", att.file_name);
+                        let _ = std::fs::write(&save_path, &att.data);
+                        ChatItem::Media {
+                            sender: sender.to_string(),
+                            kind: format!("{:?}", msg.message_type),
+                            file_name: att.file_name,
+                            path: save_path,
+                        }
+                    }
+                    Err(_) => ChatItem::Text("[System]: Corrupted attachment".to_string()),
+                },
+                Err(_) => ChatItem::Text("[System]: Failed to decrypt file".to_string()),
+            }
+        }
+        _ => ChatItem::Text(format!("{}: [Unsupported media]", sender)),
+    }
+}
+
 impl ChatClient {
     pub fn connect(nickname: String, address: String) -> std::io::Result<Self> {
         
@@ -49,7 +97,7 @@ impl ChatClient {
         stream.flush()
     }
 
-    pub fn start_listening(&self, contacts: Arc<Mutex<Vec<UserInfo>>>, pending_requests: Arc<Mutex<Vec<UserInfo>>>, friend_error: Arc<Mutex<Option<String>>>, chats: Arc<Mutex<HashMap<String, Vec<String>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
+    pub fn start_listening(&self, contacts: Arc<Mutex<Vec<UserInfo>>>, pending_requests: Arc<Mutex<Vec<UserInfo>>>, friend_error: Arc<Mutex<Option<String>>>, chats: Arc<Mutex<HashMap<String, Vec<ChatItem>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
         let read_stream = self.read_stream.try_clone()?;
         let mut reader = BufReader::new(read_stream);
         let write_stream = Arc::clone(&self.write_stream);
@@ -108,14 +156,11 @@ impl ChatClient {
                                 },
                                 Packet::Chat(msg) => {
                                     let key_opt = shared_keys.lock().unwrap().get(&msg.from_uuid).copied();
-                                    let formatted = match key_opt {
-                                        Some(key) => match core::crypto::decrypt(&msg.message, &key){
-                                            Ok(text) => format!("[{}] : {}", msg.nickname, text),
-                                            Err(_) => "[System]: Failed to decrypt message".to_string(),
-                                        },
-                                        None => "[System]: No encryption key yet".to_string(),
+                                    let item = match key_opt {
+                                        Some(key) => decode_chat_item(&msg, &key, &format!("[{}]", msg.nickname)),
+                                        None => ChatItem::Text("[System]: No encryption key yet".to_string()),
                                     };
-                                    chats.lock().unwrap().entry(msg.from_uuid).or_default().push(formatted);
+                                    chats.lock().unwrap().entry(msg.from_uuid).or_default().push(item);
                                 },
                                 Packet::AuthSuccess { uuid, nickname, friend_code, ..} => {
                                     *my_uuid.lock().unwrap() = Some(uuid);
@@ -145,14 +190,11 @@ impl ChatClient {
                                         } else {
                                             &peer_name
                                         };
-                                        let line = match key_opt {
-                                            Some(key) => match core::crypto::decrypt(&msg.message, &key) {
-                                                Ok(text) => format!("{}: {}", sender, text),
-                                                Err(_) => "[System]: Failed to decrypt history message".to_string(),
-                                            },
-                                            None => "[System]: Waiting for peer key to decrypt history...".to_string(),
+                                        let item = match key_opt {
+                                            Some(key) => decode_chat_item(&msg, &key, sender),
+                                            None => ChatItem::Text("[System]: Waiting for peer key to decrypt history...".to_string()),
                                         };
-                                        decrypted_list.push(line);
+                                        decrypted_list.push(item);
                                     }
                                     chats.lock().unwrap().insert(peer_uuid, decrypted_list);
                                 },
@@ -212,5 +254,37 @@ impl ChatClient {
 
     pub fn remove_contact(&mut self, other_uuid: String) -> std::io::Result<()> {
         self.send_packet(&Packet::RemoveContact((other_uuid)))
+    }
+
+    pub fn send_sticker(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
+        let my_id = self.my_uuid.lock().unwrap().clone().ok_or_else(|| Error::new(ErrorKind::NotConnected, "Not authenticated"))?;
+        let key = self.shared_keys.lock().unwrap().get(&to_uuid).copied().ok_or_else(|| Error::new(ErrorKind::NotConnected, "No peer key yet"))?;
+        let data = std::fs::read(path)?;
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sticker.png").to_string();
+        let attachment = core::protocol::Attachment { file_name, data };
+        let raw = serde_json::to_vec(&attachment).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
+        let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, MessageType::Sticker);
+        self.send_packet(&Packet::Chat(msg))?;
+        Ok(attachment)
+    }
+
+    pub fn send_file(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
+        let my_id = self.my_uuid.lock().unwrap().clone().ok_or_else(|| Error::new(ErrorKind::NotConnected, "Not authenticated"))?;
+        let key = self.shared_keys.lock().unwrap().get(&to_uuid).copied().ok_or_else(|| Error::new(ErrorKind::NotConnected, "No peer key yet"))?;
+        let data = std::fs::read(path)?;
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.bin").to_string();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let msg_type = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" => MessageType::Image,
+            "mp4" | "mkv" | "avi" | "mov" | "webm" => MessageType::Video,
+            _ => MessageType::File,
+        };
+        let attachment = core::protocol::Attachment { file_name, data };
+        let raw = serde_json::to_vec(&attachment).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
+        let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, msg_type);
+        self.send_packet(&Packet::Chat(msg))?;
+        Ok(attachment)
     }
 }

@@ -3,7 +3,7 @@ use eframe::{App, egui};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::client::ChatClient;
+use crate::client::{ChatClient, ChatItem};
 use core::protocol::UserInfo;
 
 #[derive(Default)]
@@ -22,7 +22,9 @@ pub struct Lumier {
     pending_requests: Arc<Mutex<Vec<UserInfo>>>,
     friend_code_input: String,
     friend_error: Arc<Mutex<Option<String>>>,
-    chats: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    chats: Arc<Mutex<HashMap<String, Vec<ChatItem>>>>,
+    show_stickers: bool,
+    sticker_packs: Vec<(String, Vec<std::path::PathBuf>)>,
     auth_error: Arc<Mutex<Option<String>>>,
     selected_peer: Option<UserInfo>,
     input_text: String,
@@ -42,6 +44,7 @@ enum SidebarTab {
     Chats,
     Friends,
 }
+
 
 impl Lumier {
     fn show_auth_login_screen(&mut self, ui: &mut egui::Ui) {
@@ -246,11 +249,62 @@ impl Lumier {
                         });
                     },
                 }
-            });    
+            });
         egui::Panel::bottom("chat_input_panel").show(ui, |ui| {
+            if self.show_stickers {
+                if self.sticker_packs.is_empty() {
+                    self.sticker_packs = load_sticker_packs();
+                }
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        if self.sticker_packs.is_empty() {
+                            ui.label("Put PNG/WEBP images into lumier_stickers/<pack_name>/");
+                        }
+                        for (pack_name, files) in &self.sticker_packs {
+                            ui.strong(pack_name);
+                            ui.horizontal_wrapped(|ui| {
+                                for path in files {
+                                    let img = egui::Image::new(format!("file://{}", path.display())).max_size(egui::vec2(52.0, 52.0));
+                                    if ui.add(egui::Button::image(img)).clicked() {
+                                        if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
+                                            if let Ok(att) = client.send_sticker(peer.uuid.clone(), path) {
+                                                let _ = std::fs::create_dir_all("lumier_downloads");
+                                                let save_path = format!("lumier_downloads/{}", att.file_name);
+                                                let _ = std::fs::write(&save_path, &att.data);
+                                                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Sticker {sender: "[You]".to_string(), code: save_path});                                                    self.show_stickers = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    })
+                });
+            }
             ui.horizontal(|ui| {
                 //ui.text_edit_singleline(&mut self.input_text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let file_button = ui.button("+");
+                            if file_button.clicked() {
+                                if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
+                                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                                        if let Ok(att) = client.send_file(peer.uuid.clone(), &path) {
+                                            let _ = std::fs::create_dir_all("lumier_downloads");
+                                            let save_path = format!("lumier_downloads/{}", att.file_name);
+                                            let _ = std::fs::write(&save_path, &att.data);
+                                            self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Media {sender: "[You]".to_string(), kind: "File".to_string(), file_name: att.file_name, path: save_path});
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    let sticker_button = ui.button(":D");
+                    if sticker_button.clicked() {
+                        self.show_stickers = !self.show_stickers;
+                    }
                     let send_button = ui.button("Send");
                     ui.add_sized(
                         ui.available_size(),
@@ -266,7 +320,7 @@ impl Lumier {
                                     .unwrap()
                                     .entry(peer.uuid.clone())
                                     .or_default()
-                                    .push(format!("[You]: {}", text));
+                                    .push(ChatItem::Text(format!("[You]: {}", text)));
                                 self.input_text.clear();
                             }
                         }
@@ -285,7 +339,23 @@ impl Lumier {
                     .show(ui, |ui| {
                         if let Some(list) = self.chats.lock().unwrap().get(&peer.uuid) {
                             for msg in list.iter() {
-                                ui.label(msg);
+                                match msg {
+                                    ChatItem::Text(text) => { ui.label(text); }
+                                    ChatItem::Sticker { sender, code } => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!("{}:", sender));
+                                            ui.add(egui::Image::new(format!("file://{}", code)).max_size(egui::vec2(128.0, 128.0)));
+                                        });
+                                    }
+                                    ChatItem::Media { sender, kind, file_name, path } => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!("{} [{}]: {}", sender, kind, file_name));
+                                            if ui.button("Open").clicked() {
+                                                let _ = open::that(path);
+                                            }
+                                        });
+                                    }
+                                }
                             }
                         }
                     });
@@ -293,6 +363,35 @@ impl Lumier {
         });
     }
 }
+
+fn load_sticker_packs() -> Vec<(String, Vec<std::path::PathBuf>)> {
+    let mut packs = Vec::new();
+    let _ = std::fs::create_dir_all("lumier_stickers");
+    if let Ok(entries) = std::fs::read_dir("lumier_stickers") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let pack_name = entry.file_name().to_string_lossy().to_string();
+                let mut files = Vec::new();
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    for file in sub_entries.flatten() {
+                        let f_path = file.path();
+                        if let Some(ext) = f_path.extension().and_then(|e| e.to_str()) {
+                            if matches!(ext.to_lowercase().as_str(), "png" | "webp" | "jpg" | "jpeg") {
+                                files.push(f_path);
+                            }
+                        }
+                    }
+                }
+                if !files.is_empty() {
+                    packs.push((pack_name, files));
+                }
+            }
+        }
+    }
+    packs
+}
+
 
 impl eframe::App for Lumier {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
