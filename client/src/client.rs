@@ -26,6 +26,23 @@ pub enum ChatItem {
     Media {sender: String, kind: String, file_name: String, path: String},
 }
 
+pub fn save_download_file(file_name: &str, data: &[u8]) -> String {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(public_path) = crate::android_bridge::save_to_downloads(file_name, data) {
+            return public_path;
+        }
+    }
+    let _ = std::fs::create_dir_all("lumier_downloads");
+    let safe_name = std::path::Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file.bin");
+    let save_path = format!("lumier_downloads/{}", safe_name);
+    let _ = std::fs::write(&save_path, data);
+    save_path
+}
+
 fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
     match msg.message_type {
         MessageType::Text => match core::crypto::decrypt(&msg.message, key) {
@@ -35,9 +52,7 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
         MessageType::Sticker => match core::crypto::decrypt_bytes(&msg.message, key) {
             Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
                 Ok(att) => {
-                    let _ = std::fs::create_dir_all("lumier_downloads");
-                    let save_path = format!("lumier_downloads/{}", att.file_name);
-                    let _ = std::fs::write(&save_path, &att.data);
+                    let save_path = save_download_file(&att.file_name, &att.data);
                     ChatItem::Sticker { sender: sender.to_string(), code: save_path }
                 }
                 Err(_) => ChatItem::Text("[System]: Corrupted sticker".to_string()),
@@ -48,9 +63,7 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
             match core::crypto::decrypt_bytes(&msg.message, key) {
                 Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
                     Ok(att) => {
-                        let _ = std::fs::create_dir_all("lumier_downloads");
-                        let save_path = format!("lumier_downloads/{}", att.file_name);
-                        let _ = std::fs::write(&save_path, &att.data);
+                        let save_path = save_download_file(&att.file_name, &att.data);
                         ChatItem::Media {
                             sender: sender.to_string(),
                             kind: format!("{:?}", msg.message_type),

@@ -178,7 +178,6 @@ impl Lumier {
             } else if register_button.clicked() {
                 self.screen = AppScreen::Auth_Register;
             } else {
-                // Nothin here
             }
         });
     }
@@ -235,7 +234,6 @@ impl Lumier {
                     *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
                 }
             } else {
-                // Nothin here
             }
         });
     }
@@ -382,7 +380,8 @@ impl Lumier {
                                                 let _ = std::fs::create_dir_all("lumier_downloads");
                                                 let save_path = format!("lumier_downloads/{}", att.file_name);
                                                 let _ = std::fs::write(&save_path, &att.data);
-                                                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Sticker {sender: "[You]".to_string(), code: save_path});                                                    self.show_stickers = false;
+                                                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Sticker {sender: "[You]".to_string(), code: save_path});
+                                                self.show_stickers = false;
                                             }
                                         }
                                     }
@@ -393,7 +392,6 @@ impl Lumier {
                 });
             }
             ui.horizontal(|ui| {
-                //ui.text_edit_singleline(&mut self.input_text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -832,6 +830,30 @@ impl Lumier {
             return;
         }
 
+        #[cfg(target_os = "android")]
+        for picked_path in crate::android_bridge::take_picked_files() {
+            if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
+                if let Ok(att) = client.send_file(peer.uuid.clone(), &picked_path) {
+                    let save_path = crate::client::save_download_file(&att.file_name, &att.data);
+                    self.chats
+                        .lock()
+                        .unwrap()
+                        .entry(peer.uuid.clone())
+                        .or_default()
+                        .push(ChatItem::Media {
+                            sender: "[You]".to_string(),
+                            kind: "File".to_string(),
+                            file_name: att.file_name,
+                            path: save_path,
+                        });
+                }
+            }
+            let _ = std::fs::remove_file(&picked_path);
+            if let Some(parent) = picked_path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+
         egui::Panel::bottom("mobile_chat_input_panel").show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.spacing_mut().button_padding = egui::vec2(12.0, 10.0);
@@ -844,6 +866,9 @@ impl Lumier {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
                         if self.sticker_packs.is_empty() {
+                            #[cfg(target_os = "android")]
+                            ui.label("Put PNG/WEBP images into Download/Lumier/stickers/<pack_name>/");
+                            #[cfg(not(target_os = "android"))]
                             ui.label("Put PNG/WEBP images into lumier_stickers/<pack_name>/");
                         }
                         for (pack_name, files) in &self.sticker_packs {
@@ -859,13 +884,10 @@ impl Lumier {
                                             if let Ok(att) =
                                                 client.send_sticker(peer.uuid.clone(), path)
                                             {
-                                                let _ =
-                                                    std::fs::create_dir_all("lumier_downloads");
-                                                let save_path = format!(
-                                                    "lumier_downloads/{}",
-                                                    att.file_name
+                                                let save_path = crate::client::save_download_file(
+                                                    &att.file_name,
+                                                    &att.data,
                                                 );
-                                                let _ = std::fs::write(&save_path, &att.data);
                                                 self.chats
                                                     .lock()
                                                     .unwrap()
@@ -893,9 +915,8 @@ impl Lumier {
                         #[cfg(not(target_os = "android"))]
                         if let Some(path) = rfd::FileDialog::new().pick_file() {
                             if let Ok(att) = client.send_file(peer.uuid.clone(), &path) {
-                                let _ = std::fs::create_dir_all("lumier_downloads");
-                                let save_path = format!("lumier_downloads/{}", att.file_name);
-                                let _ = std::fs::write(&save_path, &att.data);
+                                let save_path =
+                                    crate::client::save_download_file(&att.file_name, &att.data);
                                 self.chats
                                     .lock()
                                     .unwrap()
@@ -909,6 +930,12 @@ impl Lumier {
                                     });
                             }
                         }
+                        #[cfg(target_os = "android")]
+                        {
+                            let _ = client;
+                            let _ = peer;
+                            crate::android_bridge::open_file_picker(ui.ctx().clone());
+                        }
                     }
                 }
 
@@ -917,6 +944,12 @@ impl Lumier {
                     let sticker_button = ui.button(":D");
                     if sticker_button.clicked() {
                         self.show_stickers = !self.show_stickers;
+                        #[cfg(target_os = "android")]
+                        if self.show_stickers {
+                            crate::android_bridge::ensure_storage_permissions();
+                            crate::android_bridge::ensure_folders();
+                            self.sticker_packs = load_sticker_packs();
+                        }
                     }
                     ui.add_sized(
                         [ui.available_width().max(40.0), 40.0],
@@ -1009,10 +1042,8 @@ impl Lumier {
     }
 }
 
-fn load_sticker_packs() -> Vec<(String, Vec<std::path::PathBuf>)> {
-    let mut packs = Vec::new();
-    let _ = std::fs::create_dir_all("lumier_stickers");
-    if let Ok(entries) = std::fs::read_dir("lumier_stickers") {
+fn scan_sticker_dir(dir: &std::path::Path, packs: &mut Vec<(String, Vec<std::path::PathBuf>)>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -1034,7 +1065,27 @@ fn load_sticker_packs() -> Vec<(String, Vec<std::path::PathBuf>)> {
             }
         }
     }
-    packs
+}
+
+fn load_sticker_packs() -> Vec<(String, Vec<std::path::PathBuf>)> {
+    let mut packs = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        let base = crate::android_bridge::lumier_dir();
+        let stickers_path = std::path::PathBuf::from(&base).join("stickers");
+        scan_sticker_dir(&stickers_path, &mut packs);
+        if packs.is_empty() {
+            let alt_path = std::path::PathBuf::from(&base).join("lumier_stickers");
+            scan_sticker_dir(&alt_path, &mut packs);
+        }
+        return packs;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = std::fs::create_dir_all("lumier_stickers");
+        scan_sticker_dir(std::path::Path::new("lumier_stickers"), &mut packs);
+        packs
+    }
 }
 
 impl eframe::App for Lumier {

@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod android_bridge;
 pub mod client;
 pub mod ui;
 
@@ -8,6 +10,10 @@ fn android_main(app: android_activity::AndroidApp) {
         let _ = std::fs::create_dir_all(&data_dir);
         let _ = std::env::set_current_dir(&data_dir);
     }
+
+    android_bridge::init(app.clone());
+    android_bridge::ensure_storage_permissions();
+    android_bridge::ensure_folders();
 
     let options = eframe::NativeOptions {
         android_app: Some(app),
