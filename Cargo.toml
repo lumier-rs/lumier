@@ -1,2 +1,8 @@
 [workspace]
 members = ["core","desktop","server"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
