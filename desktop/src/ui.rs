@@ -71,7 +71,11 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
     let pointer_busy = ui.input(|i| {
         i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
     });
-    let kb_open = wants_kb || (was_kb_open && pointer_busy);
+    let kb_open = if was_kb_open {
+        wants_kb || pointer_busy
+    } else {
+        wants_kb && !pointer_busy
+    };
     ui.ctx().data_mut(|d| d.insert_temp(kb_state_id, kb_open));
 
     let available_h = ui.available_height();
@@ -87,22 +91,24 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
         0.0
     };
 
-    let kb_inset = if kb_open && !os_resized_for_kb {
+    let bottom_inset = if kb_open && !os_resized_for_kb {
         let est_kb = if vp.height() >= vp.width() {
-            (vp.height() * 0.41).clamp(280.0, 360.0)
+            (vp.height() * 0.46).clamp(320.0, 425.0)
         } else {
-            (vp.height() * 0.48).min(240.0)
+            (vp.height() * 0.52).clamp(180.0, 260.0)
         };
-        (est_kb - already_bottom).max(nav_inset)
+        (est_kb - already_bottom)
+            .max(nav_inset)
+            .min((available_h - top_inset - 120.0).max(nav_inset))
     } else {
         nav_inset
     };
 
-    let bottom_inset = kb_inset.min((available_h - top_inset - 120.0).max(nav_inset));
     let inset_frame = egui::Frame::new().fill(ui.style().visuals.panel_fill);
 
     if top_inset > 0.0 {
         egui::Panel::top("mobile_status_bar_inset")
+            .resizable(false)
             .exact_size(top_inset)
             .show_separator_line(false)
             .frame(inset_frame)
@@ -113,6 +119,7 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
 
     if bottom_inset > 0.0 {
         egui::Panel::bottom("mobile_nav_bar_inset")
+            .resizable(false)
             .exact_size(bottom_inset)
             .show_separator_line(false)
             .frame(inset_frame)
