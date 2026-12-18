@@ -1,7 +1,7 @@
 use std::io::prelude::*;
 use std::io::*;
 use std::net::{TcpListener, TcpStream};
-use desktop::ui::Lumier;
+use client::ui::Lumier;
 use eframe::egui;
 
 fn main() -> std::io::Result<()>{
