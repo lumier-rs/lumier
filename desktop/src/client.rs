@@ -69,7 +69,7 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
 
 impl ChatClient {
     pub fn connect(nickname: String, address: String) -> std::io::Result<Self> {
-        
+
         let stream = TcpStream::connect(&address)?;
         let read_stream = stream.try_clone()?;
         let _ = std::fs::create_dir_all("lumier_keys");
@@ -112,7 +112,13 @@ impl ChatClient {
             loop {
                 line.clear();
                 match reader.read_line(&mut line) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        if my_uuid.lock().unwrap().is_some() {
+                            *friend_error.lock().unwrap() = Some("Disconnected from server".to_string());
+                            ctx.request_repaint();
+                        }
+                        break;
+                    }
                     Ok(n) => {
                         if let Ok(packet) = Packet::unpack_from_bytes(line.trim().as_bytes()) {
                             match packet {
@@ -203,7 +209,13 @@ impl ChatClient {
                             ctx.request_repaint();
                         }
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        if my_uuid.lock().unwrap().is_some() {
+                            *friend_error.lock().unwrap() = Some(format!("Connection lost: {}", e));
+                            ctx.request_repaint();
+                        }
+                        break;
+                    }
                 }
             }
         });

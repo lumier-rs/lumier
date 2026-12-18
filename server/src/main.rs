@@ -160,11 +160,13 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         let res = db.lock().unwrap().send_friend_request(my_uuid, &code);
                                         match res {
                                             Ok(friend_uuid) => {
+                                                println!("Friend request: {} -> {}", my_uuid, friend_uuid);
                                                 send_friends_state(friend_uuid, &clients, &db);
                                                 send_friends_state(my_uuid, &clients, &db);
 
                                             },
                                             Err(err_msg) => {
+                                                eprintln!("Friend request error ({} | code='{}'): {}", my_uuid, code, err_msg);
                                                 let bytes = Packet::FriendError(err_msg).pack_as_bytes().unwrap();
                                                 let _ = reader.get_mut().write_all(&bytes);
                                                 let _ = reader.get_mut().flush();
@@ -179,7 +181,9 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         uuid::Uuid::parse_str(uid_str),
                                         uuid::Uuid::parse_str(&req_uuid_str),
                                     ) {
-                                        let _ = db.lock().unwrap().accept_friend_request(my_uuid, req_uuid);
+                                        if let Err(e) = db.lock().unwrap().accept_friend_request(my_uuid, req_uuid) {
+                                            eprintln!("AcceptFriendRequest DB error: {}", e);
+                                        }
                                         send_friends_state(my_uuid, &clients, &db);
                                         send_friends_state(req_uuid, &clients, &db);
                                     }
@@ -191,7 +195,9 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         uuid::Uuid::parse_str(uid_str),
                                         uuid::Uuid::parse_str(&other_uuid_str),
                                     ) {
-                                        let res = db.lock().unwrap().remove_contact(my_uuid, other_uuid);
+                                        if let Err(e) = db.lock().unwrap().remove_contact(my_uuid, other_uuid) {
+                                            eprintln!("RemoveContact DB error: {}", e);
+                                        }
                                         send_friends_state(my_uuid, &clients, &db);
                                         send_friends_state(other_uuid, &clients, &db);
                                     }
@@ -262,11 +268,22 @@ fn send_friends_state(user_uuid: uuid::Uuid, clients: &ClientsMap, db: &Arc<Mute
         }).collect();
     let contact_bytes = Packet::ContactList(contact_infos).pack_as_bytes().unwrap();
     let pending_bytes = Packet::PendingRequests(pending_infos).pack_as_bytes().unwrap();
+    let uid_str = user_uuid.to_string();
     if let Ok(mut map) = clients.lock() {
-        if let Some(target) = map.get_mut(&user_uuid.to_string()) {
-            let _ = target.stream.write_all(&contact_bytes);
-            let _ = target.stream.write_all(&pending_bytes);
-            let _ = target.stream.flush();
+        let mut remove_dead = false;
+        if let Some(target) = map.get_mut(&uid_str) {
+            if let Err(e) = target.stream.write_all(&contact_bytes)
+                .and_then(|_| target.stream.write_all(&pending_bytes))
+                .and_then(|_| target.stream.flush())
+            {
+                eprintln!("Failed to send friends_state to {}: {}", uid_str, e);
+                remove_dead = true;
+            }
+        } else {
+            eprintln!("User {} is offline, friends_state saved in DB", uid_str);
+        }
+        if remove_dead {
+            map.remove(&uid_str);
         }
     }
 }

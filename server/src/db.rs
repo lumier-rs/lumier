@@ -31,7 +31,7 @@ impl Database {
                 created_at BIGINT NOT NULL,
                 msg_type VARCHAR(16) NOT NULL DEFAULT 'Text'
             );
-            
+
         ")?;
         Ok(Self {client})
     }
@@ -48,7 +48,7 @@ impl Database {
             Err(_) => Err("Nickname already exists".to_string()),
         }
     }
-    
+
     pub fn login_user(&mut self, tag: &str, password: &str) -> Result<(Uuid, String, String), String> {
         let clean_tag = tag.trim().trim_start_matches("@").to_lowercase();
         let search_user = self.client.query_opt("SELECT uuid, password_hash, nickname, friend_code FROM users WHERE tag = $1", &[&clean_tag]);
@@ -80,7 +80,17 @@ impl Database {
     }
 
     pub fn send_friend_request(&mut self, my_uuid: Uuid, code: &str) -> Result<Uuid, String> {
-        let clean_code = code.trim().to_uppercase();
+        let raw: String = code
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_uppercase();
+        let clean_code = if raw.len() == 8 {
+            format!("{}-{}", &raw[0..4], &raw[4..8])
+        } else {
+            code.trim().to_uppercase()
+        };
         let friend_uuid = self.client.query_opt("SELECT uuid FROM users WHERE friend_code = $1", &[&clean_code]);
         match friend_uuid {
             Ok(Some(row)) => {
@@ -88,7 +98,23 @@ impl Database {
                 if friend_uuid == my_uuid {
                     Err("Cannot add yourself".to_string())
                 } else {
-                    let _ = self.client.execute("INSERT INTO contacts (user_uuid, contact_uuid, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING", &[&my_uuid, &friend_uuid]);
+                    let accepted_reverse = self.client.execute(
+                        "UPDATE contacts SET status = 'accepted' WHERE user_uuid = $1 AND contact_uuid = $2 AND status = 'pending'",
+                        &[&friend_uuid, &my_uuid],
+                    ).unwrap_or(0);
+                    if accepted_reverse > 0 {
+                        if self.client.execute(
+                            "INSERT INTO contacts (user_uuid, contact_uuid, status) VALUES ($1, $2, 'accepted') ON CONFLICT (user_uuid, contact_uuid) DO UPDATE SET status = 'accepted'",
+                            &[&my_uuid, &friend_uuid],
+                        ).is_err() {
+                            return Err("Database error".to_string());
+                        }
+                    } else if self.client.execute(
+                        "INSERT INTO contacts (user_uuid, contact_uuid, status) VALUES ($1, $2, 'pending') ON CONFLICT DO NOTHING",
+                        &[&my_uuid, &friend_uuid],
+                    ).is_err() {
+                        return Err("Database error".to_string());
+                    }
                     Ok(friend_uuid)
                 }
             },

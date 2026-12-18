@@ -1,11 +1,8 @@
 use std::io::prelude::*;
 use std::io::*;
 use std::net::{TcpListener, TcpStream};
-mod client;
-mod ui;
-use client::ChatClient;
+use desktop::ui::Lumier;
 use eframe::egui;
-use ui::Lumier;
 
 fn main() -> std::io::Result<()>{
     init_ui();
