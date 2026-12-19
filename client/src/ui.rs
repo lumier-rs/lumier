@@ -122,7 +122,7 @@ impl Lumier {
     fn connect_and_listen(&mut self, tag: String, address: String, ctx: &egui::Context) -> Option<ChatClient> {
         *self.auth_error.lock().unwrap() = None;
         self.client = None;
-        if let Ok(mut client) = ChatClient::connect(tag, address) {
+        if let Ok(client) = ChatClient::connect(tag, address) {
             let _ = client.start_listening(
                 Arc::clone(&self.contacts),
                 Arc::clone(&self.pending_requests),
@@ -283,659 +283,577 @@ impl Lumier {
         });
     }
 
-    fn show_chat_screen(&mut self, ui: &mut egui::Ui) {
+    fn show_chat_screen(&mut self, ui: &mut egui::Ui, mobile: bool) {
         if let Some(peer) = &self.selected_peer {
             let still_friend = self.contacts.lock().unwrap().iter().any(|u| u.uuid == peer.uuid);
             if !still_friend {
                 self.selected_peer = None;
+                self.show_stickers = false;
             }
         }
-        egui::Panel::left("users_panel")
-            .resizable(true).default_size(240.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Chats, "Chats");
+        if mobile {
+            if self.selected_peer.is_none() {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    ui.spacing_mut().button_padding = egui::vec2(14.0, 10.0);
+                    ui.spacing_mut().interact_size.y = 42.0;
+
                     let req_count = self.pending_requests.lock().unwrap().len();
                     let friends_label = if req_count > 0 {
                         format!("Friends ({})", req_count)
                     } else {
                         "Friends".to_string()
                     };
-                    ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Friends, friends_label);
-                });
-                ui.separator();
-                match self.sidebar_tab {
-                    SidebarTab::Chats => {
-                        let contacts = self.contacts.lock().unwrap().clone();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for user in contacts {
-                                let is_selected = self.selected_peer.as_ref().map(|p| p.uuid == user.uuid).unwrap_or(false);
-                                let label = format!("{} (@{})", user.nickname, user.tag);
-                                if ui.selectable_label(is_selected, label).clicked() {
-                                    self.selected_peer = Some(user.clone());
-                                    if let Some(client) = &mut self.client {
-                                        let _ = client.start_chat_with(user.uuid);
-                                    }
-                                }
-                            }
-                        });
-                    },
-                    SidebarTab::Friends => {
-                        if let Some(client) = &self.client {
-                            if let Some(code) = client.my_friend_code.lock().unwrap().as_ref() {
-                                ui.label(format!("My code: {}", code));
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            let code_resp = ui.text_edit_singleline(&mut self.friend_code_input);
-                            let add_btn = ui.button("Add");
-                            let submit = add_btn.clicked()
-                                || (code_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                            if submit {
-                                let code = self.friend_code_input.trim().to_string();
-                                if code.is_empty() {
-                                    if add_btn.clicked() {
-                                        *self.friend_error.lock().unwrap() = Some("Enter friend code".to_string());
-                                    }
-                                } else if let Some(client) = &mut self.client {
-                                    *self.friend_error.lock().unwrap() = None;
-                                    match client.send_friend_request(code) {
-                                        Ok(()) => self.friend_code_input.clear(),
-                                        Err(e) => {
-                                            *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                        if let Some(err) = self.friend_error.lock().unwrap().as_ref() {
-                            ui.colored_label(egui::Color32::RED, err);
-                        }
-                        ui.separator();
 
-                        let pending = self.pending_requests.lock().unwrap().clone();
-                        if !pending.is_empty() {
-                            ui.heading("Requests");
-                            for req in pending {
-                                ui.push_id(&req.uuid, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!("{} (@{})", req.nickname, req.tag));
-                                        if ui.button("Accept").clicked() {
-                                            if let Some(client) = &mut self.client {
-                                                *self.friend_error.lock().unwrap() = None;
-                                                if let Err(e) = client.accept_friend_request(req.uuid.clone()) {
-                                                    *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
-                                                }
-                                            }
-                                        }
-                                        if ui.button("Decline").clicked() {
-                                            if let Some(client) = &mut self.client {
-                                                *self.friend_error.lock().unwrap() = None;
-                                                if let Err(e) = client.remove_contact(req.uuid.clone()) {
-                                                    *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
-                                                }
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-                            ui.separator();
-                        }
-
-                        ui.heading("My Friends");
-                        let contacts = self.contacts.lock().unwrap().clone();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            for friend in contacts {
-                                ui.push_id(&friend.uuid, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!("{} (@{})", friend.nickname, friend.tag));
-                                        if ui.button("Remove").clicked() {
-                                            if let Some(client) = &mut self.client {
-                                                *self.friend_error.lock().unwrap() = None;
-                                                if let Err(e) = client.remove_contact(friend.uuid.clone()) {
-                                                    *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
-                                                }
-                                            }
-                                        }
-                                    });
-                                });
-                            }
+                    ui.columns(2, |cols| {
+                        cols[0].with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+                            ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Chats, "Chats");
                         });
-                    },
-                }
-            });
-        egui::Panel::bottom("chat_input_panel").show(ui, |ui| {
-            if self.show_stickers {
-                if self.sticker_packs.is_empty() {
-                    self.sticker_packs = load_sticker_packs();
-                }
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        if self.sticker_packs.is_empty() {
-                            ui.label("Put PNG/WEBP images into lumier_stickers/<pack_name>/");
-                        }
-                        for (pack_name, files) in &self.sticker_packs {
-                            ui.strong(pack_name);
-                            ui.horizontal_wrapped(|ui| {
-                                for path in files {
-                                    let img = egui::Image::new(format!("file://{}", path.display())).max_size(egui::vec2(52.0, 52.0));
-                                    if ui.add(egui::Button::image(img)).clicked() {
-                                        if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
-                                            if let Ok(att) = client.send_sticker(peer.uuid.clone(), path) {
-                                                let _ = std::fs::create_dir_all("lumier_downloads");
-                                                let save_path = format!("lumier_downloads/{}", att.file_name);
-                                                let _ = std::fs::write(&save_path, &att.data);
-                                                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Sticker {sender: "[You]".to_string(), code: save_path});
-                                                self.show_stickers = false;
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    })
-                });
-            }
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let file_button = ui.button("+");
-                            if file_button.clicked() {
-                                if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
-                                    #[cfg(not(target_os = "android"))]
-                                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                                        if let Ok(att) = client.send_file(peer.uuid.clone(), &path) {
-                                            let _ = std::fs::create_dir_all("lumier_downloads");
-                                            let save_path = format!("lumier_downloads/{}", att.file_name);
-                                            let _ = std::fs::write(&save_path, &att.data);
-                                            self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Media {sender: "[You]".to_string(), kind: "File".to_string(), file_name: att.file_name, path: save_path});
-                                        }
-                                    }
-                                }
-                            }
+                        cols[1].with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+                            ui.selectable_value(
+                                &mut self.sidebar_tab,
+                                SidebarTab::Friends,
+                                friends_label,
+                            );
                         });
                     });
-                    let sticker_button = ui.button(":D");
-                    if sticker_button.clicked() {
-                        self.show_stickers = !self.show_stickers;
-                    }
-                    let send_button = ui.button("Send");
-                    ui.add_sized(
-                        ui.available_size(),
-                        egui::TextEdit::singleline(&mut self.input_text),
-                    );
-                    if send_button.clicked() && !self.input_text.trim().is_empty() {
-                        if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer)
-                        {
-                            let text = self.input_text.trim().to_string();
-                            if client.send_message(peer.uuid.clone(), text.clone()).is_ok() {
-                                self.chats
-                                    .lock()
-                                    .unwrap()
-                                    .entry(peer.uuid.clone())
-                                    .or_default()
-                                    .push(ChatItem::Text(format!("[You]: {}", text)));
-                                self.input_text.clear();
-                            }
-                        }
-                    }
-                });
-            });
-        });
+                    ui.separator();
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(peer) = &self.selected_peer {
-                ui.heading(format!("Chat with {}", peer.nickname));
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        if let Some(list) = self.chats.lock().unwrap().get(&peer.uuid) {
-                            for msg in list.iter() {
-                                match msg {
-                                    ChatItem::Text(text) => { ui.label(text); }
-                                    ChatItem::Sticker { sender, code } => {
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!("{}:", sender));
-                                            ui.add(egui::Image::new(format!("file://{}", code)).max_size(egui::vec2(128.0, 128.0)));
-                                        });
-                                    }
-                                    ChatItem::Media { sender, kind, file_name, path } => {
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!("{} [{}]: {}", sender, kind, file_name));
-                                            #[cfg(not(target_os = "android"))]
-                                            if ui.button("Open").clicked() {
-                                                let _ = open::that(path);
-                                            }
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    });
-            }
-        });
-    }
-
-    fn show_chat_screen_mobile(&mut self, ui: &mut egui::Ui) {
-        if let Some(peer) = &self.selected_peer {
-            let still_friend = self
-                .contacts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|u| u.uuid == peer.uuid);
-            if !still_friend {
-                self.selected_peer = None;
-                self.show_stickers = false;
-            }
-        }
-
-        if self.selected_peer.is_none() {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                ui.spacing_mut().button_padding = egui::vec2(14.0, 10.0);
-                ui.spacing_mut().interact_size.y = 42.0;
-
-                let req_count = self.pending_requests.lock().unwrap().len();
-                let friends_label = if req_count > 0 {
-                    format!("Friends ({})", req_count)
-                } else {
-                    "Friends".to_string()
-                };
-
-                ui.columns(2, |cols| {
-                    cols[0].with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-                        ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Chats, "Chats");
-                    });
-                    cols[1].with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-                        ui.selectable_value(
-                            &mut self.sidebar_tab,
-                            SidebarTab::Friends,
-                            friends_label,
-                        );
-                    });
-                });
-                ui.separator();
-
-                match self.sidebar_tab {
-                    SidebarTab::Chats => {
-                        let contacts = self.contacts.lock().unwrap().clone();
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.with_layout(
-                                    egui::Layout::top_down_justified(egui::Align::LEFT),
-                                    |ui| {
-                                        for user in contacts {
-                                            let label =
-                                                format!("{} (@{})", user.nickname, user.tag);
-                                            if ui.selectable_label(false, label).clicked() {
-                                                self.selected_peer = Some(user.clone());
-                                                if let Some(client) = &mut self.client {
-                                                    let _ = client.start_chat_with(user.uuid);
-                                                }
-                                            }
-                                        }
-                                    },
-                                );
-                            });
-                    }
-                    SidebarTab::Friends => {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if let Some(client) = &self.client {
-                                    if let Some(code) =
-                                        client.my_friend_code.lock().unwrap().as_ref()
-                                    {
-                                        ui.label(format!("My code: {}", code));
-                                    }
-                                }
-
-                                ui.horizontal(|ui| {
+                    match self.sidebar_tab {
+                        SidebarTab::Chats => {
+                            let contacts = self.contacts.lock().unwrap().clone();
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
                                     ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        egui::Layout::top_down_justified(egui::Align::LEFT),
                                         |ui| {
-                                            let add_btn = ui.button("Add");
-                                            let code_resp = ui.add_sized(
-                                                [ui.available_width().max(60.0), 40.0],
-                                                egui::TextEdit::singleline(
-                                                    &mut self.friend_code_input,
-                                                ),
-                                            );
-                                            let submit = add_btn.clicked()
-                                                || (code_resp.lost_focus()
-                                                    && ui.input(|i| {
-                                                        i.key_pressed(egui::Key::Enter)
-                                                    }));
-                                            if submit {
-                                                let code =
-                                                    self.friend_code_input.trim().to_string();
-                                                if code.is_empty() {
-                                                    if add_btn.clicked() {
-                                                        *self.friend_error.lock().unwrap() = Some(
-                                                            "Enter friend code (tap Space/Done on keyboard before Add if text is underlined)".to_string(),
-                                                        );
-                                                    }
-                                                } else if let Some(client) = &mut self.client {
-                                                    *self.friend_error.lock().unwrap() = None;
-                                                    match client.send_friend_request(code) {
-                                                        Ok(()) => {
-                                                            self.friend_code_input.clear();
-                                                        }
-                                                        Err(e) => {
-                                                            *self.friend_error.lock().unwrap() =
-                                                                Some(format!(
-                                                                    "Connection error: {}",
-                                                                    e
-                                                                ));
-                                                        }
-                                                    }
+                                            for user in contacts {
+                                                let label =
+                                                    format!("{} (@{})", user.nickname, user.tag);
+                                                if ui.selectable_label(false, label).clicked() {
+                                                    self.select_peer(user);
                                                 }
                                             }
                                         },
                                     );
                                 });
+                        }
+                        SidebarTab::Friends => {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if let Some(client) = &self.client {
+                                        if let Some(code) =
+                                            client.my_friend_code.lock().unwrap().as_ref()
+                                        {
+                                            ui.label(format!("My code: {}", code));
+                                        }
+                                    }
 
-                                if let Some(err) = self.friend_error.lock().unwrap().as_ref() {
-                                    ui.colored_label(egui::Color32::RED, err);
-                                }
-                                ui.separator();
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let add_btn = ui.button("Add");
+                                                let code_resp = ui.add_sized(
+                                                    [ui.available_width().max(60.0), 40.0],
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.friend_code_input,
+                                                    ),
+                                                );
+                                                let submit = add_btn.clicked()
+                                                    || (code_resp.lost_focus()
+                                                        && ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Enter)
+                                                        }));
+                                                self.submit_friend_code(
+                                                    add_btn.clicked(),
+                                                    submit,
+                                                    true,
+                                                );
+                                            },
+                                        );
+                                    });
 
-                                let pending = self.pending_requests.lock().unwrap().clone();
-                                if !pending.is_empty() {
-                                    ui.heading("Requests");
-                                    for req in pending {
-                                        ui.push_id(&req.uuid, |ui| {
-                                            ui.label(format!("{} (@{})", req.nickname, req.tag));
-                                            ui.horizontal(|ui| {
-                                                if ui.button("Accept").clicked() {
-                                                    if let Some(client) = &mut self.client {
-                                                        *self.friend_error.lock().unwrap() = None;
-                                                        if let Err(e) = client
-                                                            .accept_friend_request(req.uuid.clone())
-                                                        {
-                                                            *self.friend_error.lock().unwrap() =
-                                                                Some(format!(
-                                                                    "Connection error: {}",
-                                                                    e
-                                                                ));
-                                                        }
-                                                    }
-                                                }
-                                                if ui.button("Decline").clicked() {
-                                                    if let Some(client) = &mut self.client {
-                                                        *self.friend_error.lock().unwrap() = None;
-                                                        if let Err(e) =
-                                                            client.remove_contact(req.uuid.clone())
-                                                        {
-                                                            *self.friend_error.lock().unwrap() =
-                                                                Some(format!(
-                                                                    "Connection error: {}",
-                                                                    e
-                                                                ));
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                            ui.add_space(4.0);
-                                        });
+                                    if let Some(err) = self.friend_error.lock().unwrap().as_ref() {
+                                        ui.colored_label(egui::Color32::RED, err);
                                     }
                                     ui.separator();
-                                }
 
-                                ui.heading("My Friends");
-                                let contacts = self.contacts.lock().unwrap().clone();
-                                for friend in contacts {
-                                    ui.push_id(&friend.uuid, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!(
-                                                "{} (@{})",
-                                                friend.nickname, friend.tag
-                                            ));
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui.button("Remove").clicked() {
-                                                        if let Some(client) = &mut self.client {
-                                                            *self.friend_error.lock().unwrap() =
-                                                                None;
-                                                            if let Err(e) = client
-                                                                .remove_contact(friend.uuid.clone())
-                                                            {
-                                                                *self
-                                                                    .friend_error
-                                                                    .lock()
-                                                                    .unwrap() = Some(format!(
-                                                                    "Connection error: {}",
-                                                                    e
-                                                                ));
-                                                            }
-                                                        }
+                                    let pending = self.pending_requests.lock().unwrap().clone();
+                                    if !pending.is_empty() {
+                                        ui.heading("Requests");
+                                        for req in pending {
+                                            ui.push_id(&req.uuid, |ui| {
+                                                ui.label(format!(
+                                                    "{} (@{})",
+                                                    req.nickname, req.tag
+                                                ));
+                                                ui.horizontal(|ui| {
+                                                    if ui.button("Accept").clicked() {
+                                                        self.accept_friend_request(
+                                                            req.uuid.clone(),
+                                                        );
                                                     }
-                                                },
-                                            );
-                                        });
-                                    });
-                                }
-                            });
-                    }
-                }
-            });
-            return;
-        }
+                                                    if ui.button("Decline").clicked() {
+                                                        self.remove_contact(req.uuid.clone());
+                                                    }
+                                                });
+                                                ui.add_space(4.0);
+                                            });
+                                        }
+                                        ui.separator();
+                                    }
 
-        #[cfg(target_os = "android")]
-        for picked_path in crate::android_bridge::take_picked_files() {
-            if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
-                if let Ok(att) = client.send_file(peer.uuid.clone(), &picked_path) {
-                    let save_path = crate::client::save_download_file(&att.file_name, &att.data);
-                    self.chats
-                        .lock()
-                        .unwrap()
-                        .entry(peer.uuid.clone())
-                        .or_default()
-                        .push(ChatItem::Media {
-                            sender: "[You]".to_string(),
-                            kind: "File".to_string(),
-                            file_name: att.file_name,
-                            path: save_path,
-                        });
-                }
-            }
-            let _ = std::fs::remove_file(&picked_path);
-            if let Some(parent) = picked_path.parent() {
-                let _ = std::fs::remove_dir(parent);
-            }
-        }
-
-        egui::Panel::bottom("mobile_chat_input_panel").show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.spacing_mut().button_padding = egui::vec2(12.0, 10.0);
-            ui.spacing_mut().interact_size.y = 40.0;
-
-            if self.show_stickers {
-                if self.sticker_packs.is_empty() {
-                    self.sticker_packs = load_sticker_packs();
-                }
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                        if self.sticker_packs.is_empty() {
-                            #[cfg(target_os = "android")]
-                            ui.label("Put PNG/WEBP images into Download/Lumier/stickers/<pack_name>/");
-                            #[cfg(not(target_os = "android"))]
-                            ui.label("Put PNG/WEBP images into lumier_stickers/<pack_name>/");
-                        }
-                        for (pack_name, files) in &self.sticker_packs {
-                            ui.strong(pack_name);
-                            ui.horizontal_wrapped(|ui| {
-                                for path in files {
-                                    let img = egui::Image::new(format!("file://{}", path.display()))
-                                        .max_size(egui::vec2(60.0, 60.0));
-                                    if ui.add(egui::Button::image(img)).clicked() {
-                                        if let (Some(client), Some(peer)) =
-                                            (&mut self.client, &self.selected_peer)
-                                        {
-                                            if let Ok(att) =
-                                                client.send_sticker(peer.uuid.clone(), path)
-                                            {
-                                                let save_path = crate::client::save_download_file(
-                                                    &att.file_name,
-                                                    &att.data,
+                                    ui.heading("My Friends");
+                                    let contacts = self.contacts.lock().unwrap().clone();
+                                    for friend in contacts {
+                                        ui.push_id(&friend.uuid, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!(
+                                                    "{} (@{})",
+                                                    friend.nickname, friend.tag
+                                                ));
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.button("Remove").clicked() {
+                                                            self.remove_contact(
+                                                                friend.uuid.clone(),
+                                                            );
+                                                        }
+                                                    },
                                                 );
-                                                self.chats
-                                                    .lock()
-                                                    .unwrap()
-                                                    .entry(peer.uuid.clone())
-                                                    .or_default()
-                                                    .push(ChatItem::Sticker {
-                                                        sender: "[You]".to_string(),
-                                                        code: save_path,
-                                                    });
-                                                self.show_stickers = false;
-                                            }
+                                            });
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                });
+                return;
+            }
+
+            #[cfg(target_os = "android")]
+            for picked_path in crate::android_bridge::take_picked_files() {
+                self.send_file_attachment(&picked_path, true);
+                let _ = std::fs::remove_file(&picked_path);
+                if let Some(parent) = picked_path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+
+            egui::Panel::bottom("mobile_chat_input_panel").show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 10.0);
+                ui.spacing_mut().interact_size.y = 40.0;
+
+                if self.show_stickers {
+                    self.show_sticker_picker(ui, true);
+                }
+
+                ui.horizontal(|ui| {
+                    let file_button = ui.button("+");
+                    if file_button.clicked() {
+                        self.pick_and_send_file(ui.ctx(), true);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let send_button = ui.button("Send");
+                        let sticker_button = ui.button(":D");
+                        if sticker_button.clicked() {
+                            self.toggle_stickers();
+                        }
+                        ui.add_sized(
+                            [ui.available_width().max(40.0), 40.0],
+                            egui::TextEdit::singleline(&mut self.input_text),
+                        );
+                        if send_button.clicked() && !self.input_text.trim().is_empty() {
+                            self.send_current_message();
+                        }
+                    });
+                });
+            });
+
+            let mut go_back = false;
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 8.0);
+
+                if let Some(peer) = &self.selected_peer {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([68.0, 38.0], egui::Button::new("<- Back"))
+                            .clicked()
+                        {
+                            go_back = true;
+                        }
+                        ui.heading(format!("Chat with {}", peer.nickname));
+                    });
+                    ui.separator();
+
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if let Some(list) = self.chats.lock().unwrap().get(&peer.uuid) {
+                                for msg in list.iter() {
+                                    match msg {
+                                        ChatItem::Text(text) => {
+                                            ui.label(text);
+                                        }
+                                        ChatItem::Sticker { sender, code } => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("{}:", sender));
+                                                ui.add(
+                                                    egui::Image::new(format!("file://{}", code))
+                                                        .max_size(egui::vec2(128.0, 128.0)),
+                                                );
+                                            });
+                                        }
+                                        ChatItem::Media {
+                                            sender,
+                                            kind,
+                                            file_name,
+                                            path,
+                                        } => {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(format!(
+                                                    "{} [{}]: {}",
+                                                    sender, kind, file_name
+                                                ));
+                                                #[cfg(not(target_os = "android"))]
+                                                if ui.button("Open").clicked() {
+                                                    let _ = open::that(path);
+                                                }
+                                            });
                                         }
                                     }
                                 }
-                            });
-                        }
-                    })
-                });
-            }
-
-            ui.horizontal(|ui| {
-                let file_button = ui.button("+");
-                if file_button.clicked() {
-                    if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
-                        #[cfg(not(target_os = "android"))]
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            if let Ok(att) = client.send_file(peer.uuid.clone(), &path) {
-                                let save_path =
-                                    crate::client::save_download_file(&att.file_name, &att.data);
-                                self.chats
-                                    .lock()
-                                    .unwrap()
-                                    .entry(peer.uuid.clone())
-                                    .or_default()
-                                    .push(ChatItem::Media {
-                                        sender: "[You]".to_string(),
-                                        kind: "File".to_string(),
-                                        file_name: att.file_name,
-                                        path: save_path,
-                                    });
                             }
-                        }
-                        #[cfg(target_os = "android")]
-                        {
-                            let _ = client;
-                            let _ = peer;
-                            crate::android_bridge::open_file_picker(ui.ctx().clone());
-                        }
-                    }
+                        });
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let send_button = ui.button("Send");
-                    let sticker_button = ui.button(":D");
-                    if sticker_button.clicked() {
-                        self.show_stickers = !self.show_stickers;
-                        #[cfg(target_os = "android")]
-                        if self.show_stickers {
-                            crate::android_bridge::ensure_storage_permissions();
-                            crate::android_bridge::ensure_folders();
-                            self.sticker_packs = load_sticker_packs();
-                        }
-                    }
-                    ui.add_sized(
-                        [ui.available_width().max(40.0), 40.0],
-                        egui::TextEdit::singleline(&mut self.input_text),
-                    );
-                    if send_button.clicked() && !self.input_text.trim().is_empty() {
-                        if let (Some(client), Some(peer)) =
-                            (&mut self.client, &self.selected_peer)
-                        {
-                            let text = self.input_text.trim().to_string();
-                            if client.send_message(peer.uuid.clone(), text.clone()).is_ok() {
-                                self.chats
-                                    .lock()
-                                    .unwrap()
-                                    .entry(peer.uuid.clone())
-                                    .or_default()
-                                    .push(ChatItem::Text(format!("[You]: {}", text)));
-                                self.input_text.clear();
-                            }
-                        }
-                    }
-                });
             });
-        });
 
-        let mut go_back = false;
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
-            ui.spacing_mut().button_padding = egui::vec2(12.0, 8.0);
-
-            if let Some(peer) = &self.selected_peer {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_sized([68.0, 38.0], egui::Button::new("<- Back"))
-                        .clicked()
-                    {
-                        go_back = true;
-                    }
-                    ui.heading(format!("Chat with {}", peer.nickname));
-                });
-                ui.separator();
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        if let Some(list) = self.chats.lock().unwrap().get(&peer.uuid) {
-                            for msg in list.iter() {
-                                match msg {
-                                    ChatItem::Text(text) => {
-                                        ui.label(text);
+            if go_back {
+                self.selected_peer = None;
+                self.show_stickers = false;
+            }
+        } else {
+            egui::Panel::left("users_panel")
+                .resizable(true).default_size(240.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Chats, "Chats");
+                        let req_count = self.pending_requests.lock().unwrap().len();
+                        let friends_label = if req_count > 0 {
+                            format!("Friends ({})", req_count)
+                        } else {
+                            "Friends".to_string()
+                        };
+                        ui.selectable_value(&mut self.sidebar_tab, SidebarTab::Friends, friends_label);
+                    });
+                    ui.separator();
+                    match self.sidebar_tab {
+                        SidebarTab::Chats => {
+                            let contacts = self.contacts.lock().unwrap().clone();
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for user in contacts {
+                                    let is_selected = self.selected_peer.as_ref().map(|p| p.uuid == user.uuid).unwrap_or(false);
+                                    let label = format!("{} (@{})", user.nickname, user.tag);
+                                    if ui.selectable_label(is_selected, label).clicked() {
+                                        self.select_peer(user);
                                     }
-                                    ChatItem::Sticker { sender, code } => {
+                                }
+                            });
+                        },
+                        SidebarTab::Friends => {
+                            if let Some(client) = &self.client {
+                                if let Some(code) = client.my_friend_code.lock().unwrap().as_ref() {
+                                    ui.label(format!("My code: {}", code));
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                let code_resp = ui.text_edit_singleline(&mut self.friend_code_input);
+                                let add_btn = ui.button("Add");
+                                let submit = add_btn.clicked() || (code_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                self.submit_friend_code(add_btn.clicked(), submit, false);
+                            });
+                            if let Some(err) = self.friend_error.lock().unwrap().as_ref() {
+                                ui.colored_label(egui::Color32::RED, err);
+                            }
+                            ui.separator();
+
+                            let pending = self.pending_requests.lock().unwrap().clone();
+                            if !pending.is_empty() {
+                                ui.heading("Requests");
+                                for req in pending {
+                                    ui.push_id(&req.uuid, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(format!("{}:", sender));
-                                            ui.add(
-                                                egui::Image::new(format!("file://{}", code))
-                                                    .max_size(egui::vec2(128.0, 128.0)),
-                                            );
-                                        });
-                                    }
-                                    ChatItem::Media {
-                                        sender,
-                                        kind,
-                                        file_name,
-                                        path,
-                                    } => {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(format!(
-                                                "{} [{}]: {}",
-                                                sender, kind, file_name
-                                            ));
-                                            #[cfg(not(target_os = "android"))]
-                                            if ui.button("Open").clicked() {
-                                                let _ = open::that(path);
+                                            ui.label(format!("{} (@{})", req.nickname, req.tag));
+                                            if ui.button("Accept").clicked() {
+                                                self.accept_friend_request(req.uuid.clone());
+                                            }
+                                            if ui.button("Decline").clicked() {
+                                                self.remove_contact(req.uuid.clone());
                                             }
                                         });
+                                    });
+                                }
+                                ui.separator();
+                            }
+
+                            ui.heading("My Friends");
+                            let contacts = self.contacts.lock().unwrap().clone();
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for friend in contacts {
+                                    ui.push_id(&friend.uuid, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!("{} (@{})", friend.nickname, friend.tag));
+                                            if ui.button("Remove").clicked() {
+                                                self.remove_contact(friend.uuid.clone());
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        },
+                    }
+                });
+            egui::Panel::bottom("chat_input_panel").show(ui, |ui| {
+                if self.show_stickers {
+                    self.show_sticker_picker(ui, false);
+                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let file_button = ui.button("+");
+                        if file_button.clicked() {
+                            self.pick_and_send_file(ui.ctx(), false);
+                        }
+                        let sticker_button = ui.button(":D");
+                        if sticker_button.clicked() {
+                            self.toggle_stickers();
+                        }
+                        let send_button = ui.button("Send");
+                        ui.add_sized(
+                            ui.available_size(),
+                            egui::TextEdit::singleline(&mut self.input_text),
+                        );
+                        if send_button.clicked() && !self.input_text.trim().is_empty() {
+                            self.send_current_message();
+                        }
+                    });
+                });
+            });
+
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(peer) = &self.selected_peer {
+                    ui.heading(format!("Chat with {}", peer.nickname));
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if let Some(list) = self.chats.lock().unwrap().get(&peer.uuid) {
+                                for msg in list.iter() {
+                                    match msg {
+                                        ChatItem::Text(text) => { ui.label(text); }
+                                        ChatItem::Sticker { sender, code } => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("{}:", sender));
+                                                ui.add(egui::Image::new(format!("file://{}", code)).max_size(egui::vec2(128.0, 128.0)));
+                                            });
+                                        }
+                                        ChatItem::Media { sender, kind, file_name, path } => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("{} [{}]: {}", sender, kind, file_name));
+                                                #[cfg(not(target_os = "android"))]
+                                                if ui.button("Open").clicked() {
+                                                    let _ = open::that(path);
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                }
+            });
+        }
+    }
+
+    fn toggle_stickers(&mut self) {
+        self.show_stickers = !self.show_stickers;
+        if self.show_stickers {
+            #[cfg(target_os = "android")]
+            {
+                crate::android_bridge::ensure_storage_permissions();
+                crate::android_bridge::ensure_folders();
+            }
+            self.sticker_packs = load_sticker_packs();
+        }
+    }
+
+    fn show_sticker_picker(&mut self, ui: &mut egui::Ui, mobile: bool) {
+        if !self.show_stickers {
+            return;
+        }
+        let (max_height, thumb_size) = if mobile { (210.0, 60.0) } else { (180.0, 52.0) };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                if self.sticker_packs.is_empty() {
+                    #[cfg(target_os = "android")]
+                    ui.label("Put PNG/WEBP images into Download/Lumier/stickers/<pack_name>/");
+                    #[cfg(not(target_os = "android"))]
+                    ui.label("Put PNG/WEBP images into lumier_stickers/<pack_name>/");
+                }
+                for (pack_name, files) in &self.sticker_packs {
+                    ui.strong(pack_name);
+                    ui.horizontal_wrapped(|ui| {
+                        for path in files {
+                            let img = egui::Image::new(format!("file://{}", path.display()))
+                                .max_size(egui::vec2(thumb_size, thumb_size));
+                            if ui.add(egui::Button::image(img)).clicked() {
+                                if let (Some(client), Some(peer)) =
+                                    (&mut self.client, &self.selected_peer)
+                                {
+                                    if let Ok(att) = client.send_sticker(peer.uuid.clone(), path) {
+                                        let save_path = if mobile {
+                                            crate::client::save_download_file(
+                                                &att.file_name,
+                                                &att.data,
+                                            )
+                                        } else {
+                                            let _ = std::fs::create_dir_all("lumier_downloads");
+                                            let save_path =
+                                                format!("lumier_downloads/{}", att.file_name);
+                                            let _ = std::fs::write(&save_path, &att.data);
+                                            save_path
+                                        };
+                                        self.chats
+                                            .lock()
+                                            .unwrap()
+                                            .entry(peer.uuid.clone())
+                                            .or_default()
+                                            .push(ChatItem::Sticker {
+                                                sender: "[You]".to_string(),
+                                                code: save_path,
+                                            });
+                                        self.show_stickers = false;
                                     }
                                 }
                             }
                         }
                     });
-            }
+                }
+            });
         });
+    }
 
-        if go_back {
-            self.selected_peer = None;
-            self.show_stickers = false;
+    fn select_peer(&mut self, user: UserInfo) {
+        let uuid = user.uuid.clone();
+        self.selected_peer = Some(user);
+        if let Some(client) = &mut self.client {
+            let _ = client.start_chat_with(uuid);
+        }
+    }
+
+    fn send_current_message(&mut self) {
+        let text = self.input_text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
+            let text = text.to_string();
+            if client.send_message(peer.uuid.clone(), text.clone()).is_ok() {
+                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Text(format!("[You]: {}", text)));
+                self.input_text.clear();
+            }
+        }
+    }
+
+    fn send_file_attachment(&mut self, path: &std::path::Path, mobile: bool) {
+        if let (Some(client), Some(peer)) = (&mut self.client, &self.selected_peer) {
+            if let Ok(att) = client.send_file(peer.uuid.clone(), path) {
+                let save_path = if mobile {
+                    crate::client::save_download_file(&att.file_name, &att.data)
+                } else {
+                    let _ = std::fs::create_dir_all("lumier_downloads");
+                    let save_path = format!("lumier_downloads/{}", att.file_name);
+                    let _ = std::fs::write(&save_path, &att.data);
+                    save_path
+                };
+                self.chats.lock().unwrap().entry(peer.uuid.clone()).or_default().push(ChatItem::Media {
+                        sender: "[You]".to_string(),
+                        kind: "File".to_string(),
+                        file_name: att.file_name,
+                        path: save_path,
+                    });
+            }
+        }
+    }
+
+    fn pick_and_send_file(&mut self, ctx: &egui::Context, mobile: bool) {
+        if self.client.is_none() || self.selected_peer.is_none() {
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = ctx;
+            if let Some(path) = rfd::FileDialog::new().pick_file() {
+                self.send_file_attachment(&path, mobile);
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = mobile;
+            crate::android_bridge::open_file_picker(ctx.clone());
+        }
+    }
+
+    fn accept_friend_request(&mut self, uuid: String) {
+        if let Some(client) = &mut self.client {
+            *self.friend_error.lock().unwrap() = None;
+            if let Err(e) = client.accept_friend_request(uuid) {
+                *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
+            }
+        }
+    }
+
+    fn remove_contact(&mut self, uuid: String) {
+        if let Some(client) = &mut self.client {
+            *self.friend_error.lock().unwrap() = None;
+            if let Err(e) = client.remove_contact(uuid) {
+                *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
+            }
+        }
+    }
+
+    fn submit_friend_code(&mut self, clicked: bool, enter_pressed: bool, mobile: bool) {
+        if !(clicked || enter_pressed) {
+            return;
+        }
+        let code = self.friend_code_input.trim().to_string();
+        if code.is_empty() {
+            if clicked {
+                let msg = if mobile {
+                    "Enter friend code (tap Space/Done on keyboard before Add if text is underlined)"
+                } else {
+                    "Enter friend code"
+                };
+                *self.friend_error.lock().unwrap() = Some(msg.to_string());
+            }
+        } else if let Some(client) = &mut self.client {
+            *self.friend_error.lock().unwrap() = None;
+            match client.send_friend_request(code) {
+                Ok(()) => self.friend_code_input.clear(),
+                Err(e) => {
+                    *self.friend_error.lock().unwrap() = Some(format!("Connection error: {}", e));
+                }
+            }
         }
     }
 }
@@ -951,7 +869,7 @@ fn scan_sticker_dir(dir: &std::path::Path, packs: &mut Vec<(String, Vec<std::pat
                     for file in sub_entries.flatten() {
                         let f_path = file.path();
                         if let Some(ext) = f_path.extension().and_then(|e| e.to_str()) {
-                            if matches!(ext.to_lowercase().as_str(), "png" | "webp" | "jpg" | "jpeg") {
+                            if ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("webp") || ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
                                 files.push(f_path);
                             }
                         }
@@ -1005,13 +923,7 @@ impl eframe::App for Lumier {
         match self.screen {
             AppScreen::AuthLogin => self.show_auth_login_screen(ui, mobile),
             AppScreen::AuthRegister => self.show_auth_register_screen(ui, mobile),
-            AppScreen::Chat => {
-                if mobile {
-                    self.show_chat_screen_mobile(ui);
-                } else {
-                    self.show_chat_screen(ui);
-                }
-            }
+            AppScreen::Chat => self.show_chat_screen(ui, mobile),
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if mobile && kb_open != ui.egui_wants_keyboard_input() {
