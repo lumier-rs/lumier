@@ -1,5 +1,4 @@
-use eframe::egui::class;
-use eframe::{App, egui};
+use eframe::egui;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -33,8 +32,8 @@ pub struct Lumier {
 #[derive(Default, PartialEq)]
 enum AppScreen {
     #[default]
-    Auth_Login,
-    Auth_Register,
+    AuthLogin,
+    AuthRegister,
     Chat,
 }
 
@@ -176,7 +175,7 @@ impl Lumier {
                     *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
                 }
             } else if register_button.clicked() {
-                self.screen = AppScreen::Auth_Register;
+                self.screen = AppScreen::AuthRegister;
             } else {
             }
         });
@@ -212,7 +211,7 @@ impl Lumier {
             }
 
             if login_button.clicked() {
-                self.screen = AppScreen::Auth_Login;
+                self.screen = AppScreen::AuthLogin;
             } else if register_button.clicked() {
                 *self.auth_error.lock().unwrap() = None;
                 self.client = None;
@@ -536,7 +535,7 @@ impl Lumier {
                             Some("Cannot connect to server".to_string());
                     }
                 } else if register_button.clicked() {
-                    self.screen = AppScreen::Auth_Register;
+                    self.screen = AppScreen::AuthRegister;
                 }
             });
         });
@@ -590,7 +589,7 @@ impl Lumier {
                 }
 
                 if login_button.clicked() {
-                    self.screen = AppScreen::Auth_Login;
+                    self.screen = AppScreen::AuthLogin;
                 } else if register_button.clicked() {
                     *self.auth_error.lock().unwrap() = None;
                     self.client = None;
@@ -1105,14 +1104,14 @@ impl eframe::App for Lumier {
             false
         };
         match self.screen {
-            AppScreen::Auth_Login => {
+            AppScreen::AuthLogin => {
                 if mobile {
                     self.show_auth_login_screen_mobile(ui);
                 } else {
                     self.show_auth_login_screen(ui);
                 }
             }
-            AppScreen::Auth_Register => {
+            AppScreen::AuthRegister => {
                 if mobile {
                     self.show_auth_register_screen_mobile(ui);
                 } else {

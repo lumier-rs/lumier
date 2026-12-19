@@ -1,8 +1,7 @@
 use core::crypto::CryptoKeys;
 use eframe::egui;
-use std::io::prelude::*;
-use std::io::*;
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Write};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 
@@ -17,6 +16,12 @@ pub struct ChatClient {
     shared_keys: Arc<Mutex<HashMap<String, [u8; 32]>>>,
     pub my_friend_code: Arc<Mutex<Option<String>>>,
     peers_path: String,
+}
+
+impl Drop for ChatClient {
+    fn drop(&mut self) {
+        let _ = self.read_stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,7 +87,6 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
 
 impl ChatClient {
     pub fn connect(nickname: String, address: String) -> std::io::Result<Self> {
-
         let stream = TcpStream::connect(&address)?;
         let read_stream = stream.try_clone()?;
         let _ = std::fs::create_dir_all("lumier_keys");
@@ -104,10 +108,7 @@ impl ChatClient {
     }
 
     fn send_packet(&self, packet: &Packet) -> std::io::Result<()> {
-        let bytes = packet.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-        let mut stream = self.write_stream.lock().unwrap();
-        stream.write_all(&bytes)?;
-        stream.flush()
+        write_packet(&self.write_stream, packet)
     }
 
     pub fn start_listening(&self, contacts: Arc<Mutex<Vec<UserInfo>>>, pending_requests: Arc<Mutex<Vec<UserInfo>>>, friend_error: Arc<Mutex<Option<String>>>, chats: Arc<Mutex<HashMap<String, Vec<ChatItem>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
@@ -132,14 +133,14 @@ impl ChatClient {
                         }
                         break;
                     }
-                    Ok(n) => {
+                    Ok(_) => {
                         if let Ok(packet) = Packet::unpack_from_bytes(line.trim().as_bytes()) {
                             match packet {
                                 Packet::Handshake {
-                                    nickname: peer_nickname,
+                                    nickname: _,
                                     public_key,
                                     from_uuid,
-                                    to_uuid,
+                                    to_uuid: _,
                                     is_reply,
                                 } => {
                                     let secret = keys.derive_shared_key(public_key);
@@ -149,11 +150,7 @@ impl ChatClient {
                                             let _ = std::fs::write(&peers_path, json);
                                         }
                                     }
-                                    if let Ok(hist_bytes) = Packet::GetHistory(from_uuid.clone()).pack_as_bytes() {
-                                        let mut stream = write_stream.lock().unwrap();
-                                        let _ = stream.write_all(&hist_bytes);
-                                        let _ = stream.flush();
-                                    }
+                                    let _ = write_packet(&write_stream, &Packet::GetHistory(from_uuid.clone()));
                                     if !is_reply {
                                         if let Some(my_id) = my_uuid.lock().unwrap().clone() {
                                             let reply = Packet::Handshake {
@@ -163,13 +160,7 @@ impl ChatClient {
                                                 to_uuid: from_uuid.clone(),
                                                 is_reply: true,
                                             };
-                                            if let Ok(bytes) = reply.pack_as_bytes() {
-                                                if let Ok(hist_bytes) = Packet::GetHistory(from_uuid.clone()).pack_as_bytes() {
-                                                    let mut stream = write_stream.lock().unwrap();
-                                                    let _ = stream.write_all(&bytes);
-                                                    let _ = stream.flush();
-                                                }
-                                            }
+                                            let _ = write_packet(&write_stream, &reply);
                                         }
                                     }
                                 },
@@ -278,38 +269,43 @@ impl ChatClient {
     }
 
     pub fn remove_contact(&mut self, other_uuid: String) -> std::io::Result<()> {
-        self.send_packet(&Packet::RemoveContact((other_uuid)))
+        self.send_packet(&Packet::RemoveContact(other_uuid))
     }
 
-    pub fn send_sticker(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
+    fn send_attachment(&mut self, to_uuid: String, path: &std::path::Path, msg_type: MessageType, default_name: &str) -> std::io::Result<core::protocol::Attachment> {
         let my_id = self.my_uuid.lock().unwrap().clone().ok_or_else(|| Error::new(ErrorKind::NotConnected, "Not authenticated"))?;
         let key = self.shared_keys.lock().unwrap().get(&to_uuid).copied().ok_or_else(|| Error::new(ErrorKind::NotConnected, "No peer key yet"))?;
         let data = std::fs::read(path)?;
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sticker.png").to_string();
-        let attachment = core::protocol::Attachment { file_name, data };
-        let raw = serde_json::to_vec(&attachment).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-        let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
-        let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, MessageType::Sticker);
-        self.send_packet(&Packet::Chat(msg))?;
-        Ok(attachment)
-    }
-
-    pub fn send_file(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
-        let my_id = self.my_uuid.lock().unwrap().clone().ok_or_else(|| Error::new(ErrorKind::NotConnected, "Not authenticated"))?;
-        let key = self.shared_keys.lock().unwrap().get(&to_uuid).copied().ok_or_else(|| Error::new(ErrorKind::NotConnected, "No peer key yet"))?;
-        let data = std::fs::read(path)?;
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.bin").to_string();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        let msg_type = match ext.as_str() {
-            "png" | "jpg" | "jpeg" | "gif" | "webp" => MessageType::Image,
-            "mp4" | "mkv" | "avi" | "mov" | "webm" => MessageType::Video,
-            _ => MessageType::File,
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or(default_name).to_string();
+        let attachment = core::protocol::Attachment {
+            file_name,
+            data,
         };
-        let attachment = core::protocol::Attachment { file_name, data };
         let raw = serde_json::to_vec(&attachment).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
         let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, msg_type);
         self.send_packet(&Packet::Chat(msg))?;
         Ok(attachment)
     }
+
+    pub fn send_sticker(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
+        self.send_attachment(to_uuid, path, MessageType::Sticker, "sticker.png")
+    }
+
+    pub fn send_file(&mut self, to_uuid: String, path: &std::path::Path) -> std::io::Result<core::protocol::Attachment> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let msg_type = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" => MessageType::Image,
+            "mp4" | "mkv" | "avi" | "mov" | "webm" => MessageType::Video,
+            _ => MessageType::File,
+        };
+        self.send_attachment(to_uuid, path, msg_type, "file.bin")
+    }
+}
+
+fn write_packet(stream: &Mutex<TcpStream>, packet: &Packet) -> std::io::Result<()> {
+    let bytes = packet.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    let mut guard = stream.lock().unwrap();
+    guard.write_all(&bytes)?;
+    guard.flush()
 }

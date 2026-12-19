@@ -1,15 +1,9 @@
-use std::io::prelude::*;
-use std::io::*;
-use std::net::{TcpListener, TcpStream};
-use client::ui::Lumier;
+#[global_allocator] static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use eframe::egui;
+use client::ui::Lumier;
 
-fn main() -> std::io::Result<()>{
-    init_ui();
-    // let mut client = ChatClient::connect(nickname, address)?;
-    // client.start_listening()?;
-    // client.run_input_loop()?;
-    Ok(())
+fn main() -> eframe::Result {
+    init_ui()
 }
 
 fn init_ui () -> eframe::Result {
