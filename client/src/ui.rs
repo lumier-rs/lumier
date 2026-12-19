@@ -96,9 +96,7 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
         } else {
             (vp.height() * 0.52).clamp(180.0, 260.0)
         };
-        (est_kb - already_bottom)
-            .max(nav_inset)
-            .min((available_h - top_inset - 120.0).max(nav_inset))
+        (est_kb - already_bottom).max(nav_inset).min((available_h - top_inset - 120.0).max(nav_inset))
     } else {
         nav_inset
     };
@@ -106,23 +104,13 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
     let inset_frame = egui::Frame::new().fill(ui.style().visuals.panel_fill);
 
     if top_inset > 0.0 {
-        egui::Panel::top("mobile_status_bar_inset")
-            .resizable(false)
-            .exact_size(top_inset)
-            .show_separator_line(false)
-            .frame(inset_frame)
-            .show(ui, |ui| {
+        egui::Panel::top("mobile_status_bar_inset").resizable(false).exact_size(top_inset).show_separator_line(false).frame(inset_frame).show(ui, |ui| {
                 ui.set_height(top_inset);
             });
     }
 
     if bottom_inset > 0.0 {
-        egui::Panel::bottom("mobile_nav_bar_inset")
-            .resizable(false)
-            .exact_size(bottom_inset)
-            .show_separator_line(false)
-            .frame(inset_frame)
-            .show(ui, |ui| {
+        egui::Panel::bottom("mobile_nav_bar_inset").resizable(false).exact_size(bottom_inset).show_separator_line(false).frame(inset_frame).show(ui, |ui| {
                 ui.set_height(bottom_inset);
             });
     }
@@ -131,108 +119,166 @@ fn apply_mobile_safe_area(ui: &mut egui::Ui) -> bool {
 }
 
 impl Lumier {
-    fn show_auth_login_screen(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Login");
-            ui.horizontal(|ui| {
-                let addr_label = ui.label("Address: ");
-                ui.text_edit_singleline(&mut self.login_address)
-                    .labelled_by(addr_label.id);
-            });
-            ui.horizontal(|ui| {
-                let tag_label = ui.label("Tag: ");
-                ui.text_edit_singleline(&mut self.login_tag)
-                    .labelled_by(tag_label.id);
-            });
-            ui.horizontal(|ui| {
-                let pass_label = ui.label("Password: ");
-                ui.text_edit_singleline(&mut self.login_password)
-                    .labelled_by(pass_label.id);
-            });
-            let login_button = ui.button("Log in");
-            let register_button = ui.button("Register");
-            if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                ui.colored_label(egui::Color32::RED, err);
-            }
+    fn connect_and_listen(&mut self, tag: String, address: String, ctx: &egui::Context) -> Option<ChatClient> {
+        *self.auth_error.lock().unwrap() = None;
+        self.client = None;
+        if let Ok(mut client) = ChatClient::connect(tag, address) {
+            let _ = client.start_listening(
+                Arc::clone(&self.contacts),
+                Arc::clone(&self.pending_requests),
+                Arc::clone(&self.friend_error),
+                Arc::clone(&self.chats),
+                Arc::clone(&self.auth_error),
+                ctx.clone(),
+            );
+            Some(client)
+        } else {
+            *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
+            None
+        }
+    }
 
+    fn show_auth_login_screen(&mut self, ui: &mut egui::Ui, mobile: bool) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let (login_button, register_button) = if mobile {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
+                ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("Login");
+                    ui.add_space(6.0);
+
+                    let addr_label = ui.label("Address:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.login_address)).labelled_by(addr_label.id);
+                        
+                    let tag_label = ui.label("Tag:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.login_tag)).labelled_by(tag_label.id);
+                    
+                    let pass_label = ui.label("Password:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.login_password)).labelled_by(pass_label.id);
+                    
+                    ui.add_space(6.0);
+                    let login_button = ui.add_sized([ui.available_width(), 40.0], egui::Button::new("Log in"));
+                    let register_button = ui.add_sized([ui.available_width(), 40.0], egui::Button::new("Register"));
+                        
+                    if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                        ui.colored_label(egui::Color32::RED, err);
+                    }
+
+                    (login_button, register_button)
+                })
+                .inner
+            } else {
+                ui.heading("Login");
+                ui.horizontal(|ui| {
+                    let addr_label = ui.label("Address: ");
+                    ui.text_edit_singleline(&mut self.login_address).labelled_by(addr_label.id);
+                });
+                ui.horizontal(|ui| {
+                    let tag_label = ui.label("Tag: ");
+                    ui.text_edit_singleline(&mut self.login_tag).labelled_by(tag_label.id);
+                });
+                ui.horizontal(|ui| {
+                    let pass_label = ui.label("Password: ");
+                    ui.text_edit_singleline(&mut self.login_password).labelled_by(pass_label.id);
+                });
+
+                let login_button = ui.button("Log in");
+                let register_button = ui.button("Register");
+                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                    ui.colored_label(egui::Color32::RED, err);
+                }
+
+                (login_button, register_button)
+            };
+            
             if login_button.clicked() {
-                *self.auth_error.lock().unwrap() = None;
-                self.client = None;
-                if let Ok(mut client) =
-                    ChatClient::connect(self.login_tag.clone(), self.login_address.clone())
-                {
-                    let _ = client.start_listening(
-                        Arc::clone(&self.contacts),
-                        Arc::clone(&self.pending_requests),
-                        Arc::clone(&self.friend_error),
-                        Arc::clone(&self.chats),
-                        Arc::clone(&self.auth_error),
-                        ui.ctx().clone(),
-                    );
+                let tag = self.login_tag.clone();
+                let address = self.login_address.clone();
+                if let Some(mut client) = self.connect_and_listen(tag, address, ui.ctx()) {
                     let _ = client.send_login(self.login_tag.clone(), self.login_password.clone());
                     self.client = Some(client);
-                } else {
-                    *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
                 }
             } else if register_button.clicked() {
                 self.screen = AppScreen::AuthRegister;
-            } else {
             }
         });
     }
 
-    fn show_auth_register_screen(&mut self, ui: &mut egui::Ui) {
+    fn show_auth_register_screen(&mut self, ui: &mut egui::Ui, mobile: bool) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Register");
-            ui.horizontal(|ui| {
-                let addr_label = ui.label("Address: ");
-                ui.text_edit_singleline(&mut self.register_address)
-                    .labelled_by(addr_label.id);
-            });
-            ui.horizontal(|ui| {
-                let tag_label = ui.label("Tag: ");
-                ui.text_edit_singleline(&mut self.register_tag)
-                    .labelled_by(tag_label.id);
-            });
-            ui.horizontal(|ui| {
-                let nick_label = ui.label("Nickname: ");
-                ui.text_edit_singleline(&mut self.register_nickname)
-                    .labelled_by(nick_label.id);
-            });
-            ui.horizontal(|ui| {
-                let pass_label = ui.label("Password: ");
-                ui.text_edit_singleline(&mut self.register_password)
-                    .labelled_by(pass_label.id);
-            });
-            let register_button = ui.button("Register");
-            let login_button = ui.button("Log in");
-            if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                ui.colored_label(egui::Color32::RED, err);
-            }
+            let (register_button, login_button) = if mobile {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
+                ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("Register");
+                    ui.add_space(6.0);
+
+                    let addr_label = ui.label("Address:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.register_address)).labelled_by(addr_label.id);
+                
+                    let tag_label = ui.label("Tag:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.register_tag)).labelled_by(tag_label.id);
+                    
+                    let nick_label = ui.label("Nickname:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.register_nickname)).labelled_by(nick_label.id);
+
+                    let pass_label = ui.label("Password:");
+                    ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.register_password)).labelled_by(pass_label.id);
+
+                    ui.add_space(6.0);
+                    let register_button = ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Register"));
+                    let login_button = ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Log in"));
+
+                    if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                        ui.colored_label(egui::Color32::RED, err);
+                    }
+
+                    (register_button, login_button)
+                })
+                .inner
+            } else {
+                ui.heading("Register");
+                ui.horizontal(|ui| {
+                    let addr_label = ui.label("Address: ");
+                    ui.text_edit_singleline(&mut self.register_address).labelled_by(addr_label.id);
+                });
+                ui.horizontal(|ui| {
+                    let tag_label = ui.label("Tag: ");
+                    ui.text_edit_singleline(&mut self.register_tag).labelled_by(tag_label.id);
+                });
+                ui.horizontal(|ui| {
+                    let nick_label = ui.label("Nickname: ");
+                    ui.text_edit_singleline(&mut self.register_nickname).labelled_by(nick_label.id);
+                });
+                ui.horizontal(|ui| {
+                    let pass_label = ui.label("Password: ");
+                    ui.text_edit_singleline(&mut self.register_password).labelled_by(pass_label.id);
+                });
+
+                let register_button = ui.button("Register");
+                let login_button = ui.button("Log in");
+                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                    ui.colored_label(egui::Color32::RED, err);
+                }
+
+                (register_button, login_button)
+            };
 
             if login_button.clicked() {
                 self.screen = AppScreen::AuthLogin;
             } else if register_button.clicked() {
-                *self.auth_error.lock().unwrap() = None;
-                self.client = None;
-                if let Ok(mut client) = ChatClient::connect(
-                    self.register_tag.clone(),
-                    self.register_address.clone(),
-                ) {
-                    let _ = client.start_listening(
-                        Arc::clone(&self.contacts),
-                        Arc::clone(&self.pending_requests),
-                        Arc::clone(&self.friend_error),
-                        Arc::clone(&self.chats),
-                        Arc::clone(&self.auth_error),
-                        ui.ctx().clone(),
+                let tag = self.register_tag.clone();
+                let address = self.register_address.clone();
+                if let Some(mut client) = self.connect_and_listen(tag, address, ui.ctx()) {
+                    let _ = client.send_register(
+                        self.register_tag.clone(),
+                        self.register_nickname.clone(),
+                        self.register_password.clone(),
                     );
-                    let _ = client.send_register(self.register_tag.clone(), self.register_nickname.clone(), self.register_password.clone());
                     self.client = Some(client);
-                } else {
-                    *self.auth_error.lock().unwrap() = Some("Cannot connect to server".to_string());
                 }
-            } else {
             }
         });
     }
@@ -470,153 +516,6 @@ impl Lumier {
                         }
                     });
             }
-        });
-    }
-
-    fn show_auth_login_screen_mobile(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("Login");
-                ui.add_space(6.0);
-
-                let addr_label = ui.label("Address:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.login_address),
-                )
-                .labelled_by(addr_label.id);
-
-                let tag_label = ui.label("Tag:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.login_tag),
-                )
-                .labelled_by(tag_label.id);
-
-                let pass_label = ui.label("Password:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.login_password),
-                )
-                .labelled_by(pass_label.id);
-
-                ui.add_space(6.0);
-                let login_button =
-                    ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Log in"));
-                let register_button =
-                    ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Register"));
-
-                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
-
-                if login_button.clicked() {
-                    *self.auth_error.lock().unwrap() = None;
-                    self.client = None;
-                    if let Ok(mut client) =
-                        ChatClient::connect(self.login_tag.clone(), self.login_address.clone())
-                    {
-                        let _ = client.start_listening(
-                            Arc::clone(&self.contacts),
-                            Arc::clone(&self.pending_requests),
-                            Arc::clone(&self.friend_error),
-                            Arc::clone(&self.chats),
-                            Arc::clone(&self.auth_error),
-                            ui.ctx().clone(),
-                        );
-                        let _ =
-                            client.send_login(self.login_tag.clone(), self.login_password.clone());
-                        self.client = Some(client);
-                    } else {
-                        *self.auth_error.lock().unwrap() =
-                            Some("Cannot connect to server".to_string());
-                    }
-                } else if register_button.clicked() {
-                    self.screen = AppScreen::AuthRegister;
-                }
-            });
-        });
-    }
-
-    fn show_auth_register_screen_mobile(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("Register");
-                ui.add_space(6.0);
-
-                let addr_label = ui.label("Address:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.register_address),
-                )
-                .labelled_by(addr_label.id);
-
-                let tag_label = ui.label("Tag:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.register_tag),
-                )
-                .labelled_by(tag_label.id);
-
-                let nick_label = ui.label("Nickname:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.register_nickname),
-                )
-                .labelled_by(nick_label.id);
-
-                let pass_label = ui.label("Password:");
-                ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.register_password),
-                )
-                .labelled_by(pass_label.id);
-
-                ui.add_space(6.0);
-                let register_button =
-                    ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Register"));
-                let login_button =
-                    ui.add_sized([ui.available_width(), 44.0], egui::Button::new("Log in"));
-
-                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
-
-                if login_button.clicked() {
-                    self.screen = AppScreen::AuthLogin;
-                } else if register_button.clicked() {
-                    *self.auth_error.lock().unwrap() = None;
-                    self.client = None;
-                    if let Ok(mut client) = ChatClient::connect(
-                        self.register_tag.clone(),
-                        self.register_address.clone(),
-                    ) {
-                        let _ = client.start_listening(
-                            Arc::clone(&self.contacts),
-                            Arc::clone(&self.pending_requests),
-                            Arc::clone(&self.friend_error),
-                            Arc::clone(&self.chats),
-                            Arc::clone(&self.auth_error),
-                            ui.ctx().clone(),
-                        );
-                        let _ = client.send_register(
-                            self.register_tag.clone(),
-                            self.register_nickname.clone(),
-                            self.register_password.clone(),
-                        );
-                        self.client = Some(client);
-                    } else {
-                        *self.auth_error.lock().unwrap() =
-                            Some("Cannot connect to server".to_string());
-                    }
-                }
-            });
         });
     }
 
@@ -1104,20 +1003,8 @@ impl eframe::App for Lumier {
             false
         };
         match self.screen {
-            AppScreen::AuthLogin => {
-                if mobile {
-                    self.show_auth_login_screen_mobile(ui);
-                } else {
-                    self.show_auth_login_screen(ui);
-                }
-            }
-            AppScreen::AuthRegister => {
-                if mobile {
-                    self.show_auth_register_screen_mobile(ui);
-                } else {
-                    self.show_auth_register_screen(ui);
-                }
-            }
+            AppScreen::AuthLogin => self.show_auth_login_screen(ui, mobile),
+            AppScreen::AuthRegister => self.show_auth_register_screen(ui, mobile),
             AppScreen::Chat => {
                 if mobile {
                     self.show_chat_screen_mobile(ui);
