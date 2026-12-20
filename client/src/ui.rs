@@ -169,27 +169,41 @@ impl Lumier {
                 })
                 .inner
             } else {
-                ui.heading("Login");
+                let box_w = 300.0;
+                let box_h = 170.0;
+                ui.add_space(((ui.available_height() - box_h) / 2.0).max(0.0));
                 ui.horizontal(|ui| {
-                    let addr_label = ui.label("Address: ");
-                    ui.text_edit_singleline(&mut self.login_address).labelled_by(addr_label.id);
-                });
-                ui.horizontal(|ui| {
-                    let tag_label = ui.label("Tag: ");
-                    ui.text_edit_singleline(&mut self.login_tag).labelled_by(tag_label.id);
-                });
-                ui.horizontal(|ui| {
-                    let pass_label = ui.label("Password: ");
-                    ui.text_edit_singleline(&mut self.login_password).labelled_by(pass_label.id);
-                });
+                    ui.add_space(((ui.available_width() - box_w) / 2.0).max(0.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(box_w);
+                        ui.vertical_centered(|ui| ui.heading("Login"));
+                        ui.add_space(6.0);
 
-                let login_button = ui.button("Log in");
-                let register_button = ui.button("Register");
-                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
+                        egui::Grid::new("login_grid").num_columns(2).show(ui, |ui| {
+                            let addr_label = ui.label("Address: ");
+                            ui.text_edit_singleline(&mut self.login_address).labelled_by(addr_label.id);
+                            ui.end_row();
 
-                (login_button, register_button)
+                            let tag_label = ui.label("Tag: ");
+                            ui.text_edit_singleline(&mut self.login_tag).labelled_by(tag_label.id);
+                            ui.end_row();
+
+                            let pass_label = ui.label("Password: ");
+                            ui.text_edit_singleline(&mut self.login_password).labelled_by(pass_label.id);
+                            ui.end_row();
+                        });
+
+                        ui.add_space(6.0);
+                        let (login_button, register_button) = ui.horizontal(|ui| {
+                            (ui.button("Log in"), ui.button("Register"))
+                        }).inner;
+                        if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                            ui.colored_label(egui::Color32::RED, err);
+                        }
+
+                        (login_button, register_button)
+                    }).inner
+                }).inner
             };
             
             if login_button.clicked() {
@@ -239,31 +253,45 @@ impl Lumier {
                 })
                 .inner
             } else {
-                ui.heading("Register");
+                let box_w = 300.0;
+                let box_h = 200.0;
+                ui.add_space(((ui.available_height() - box_h) / 2.0).max(0.0));
                 ui.horizontal(|ui| {
-                    let addr_label = ui.label("Address: ");
-                    ui.text_edit_singleline(&mut self.register_address).labelled_by(addr_label.id);
-                });
-                ui.horizontal(|ui| {
-                    let tag_label = ui.label("Tag: ");
-                    ui.text_edit_singleline(&mut self.register_tag).labelled_by(tag_label.id);
-                });
-                ui.horizontal(|ui| {
-                    let nick_label = ui.label("Nickname: ");
-                    ui.text_edit_singleline(&mut self.register_nickname).labelled_by(nick_label.id);
-                });
-                ui.horizontal(|ui| {
-                    let pass_label = ui.label("Password: ");
-                    ui.text_edit_singleline(&mut self.register_password).labelled_by(pass_label.id);
-                });
+                    ui.add_space(((ui.available_width() - box_w) / 2.0).max(0.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(box_w);
+                        ui.vertical_centered(|ui| ui.heading("Register"));
+                        ui.add_space(6.0);
 
-                let register_button = ui.button("Register");
-                let login_button = ui.button("Log in");
-                if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
+                        egui::Grid::new("register_grid").num_columns(2).show(ui, |ui| {
+                            let addr_label = ui.label("Address: ");
+                            ui.text_edit_singleline(&mut self.register_address).labelled_by(addr_label.id);
+                            ui.end_row();
 
-                (register_button, login_button)
+                            let tag_label = ui.label("Tag: ");
+                            ui.text_edit_singleline(&mut self.register_tag).labelled_by(tag_label.id);
+                            ui.end_row();
+
+                            let nick_label = ui.label("Nickname: ");
+                            ui.text_edit_singleline(&mut self.register_nickname).labelled_by(nick_label.id);
+                            ui.end_row();
+
+                            let pass_label = ui.label("Password: ");
+                            ui.text_edit_singleline(&mut self.register_password).labelled_by(pass_label.id);
+                            ui.end_row();
+                        });
+
+                        ui.add_space(6.0);
+                        let (register_button, login_button) = ui.horizontal(|ui| {
+                            (ui.button("Register"), ui.button("Log in"))
+                        }).inner;
+                        if let Some(err) = self.auth_error.lock().unwrap().as_ref() {
+                            ui.colored_label(egui::Color32::RED, err);
+                        }
+
+                        (register_button, login_button)
+                    }).inner
+                }).inner
             };
 
             if login_button.clicked() {
