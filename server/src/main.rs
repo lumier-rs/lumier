@@ -3,7 +3,7 @@ mod db;
 use core::protocol::{Message, MessageType, Packet, UserInfo};
 use db::Database;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,14 +45,11 @@ fn main() {
 fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>>) {
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
     let mut current_uuid: Option<Uuid> = None;
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                match Packet::unpack_from_bytes(line.trim().as_bytes()) {
+        match Packet::read_frame(&mut reader) {
+            Ok(frame) => {
+                match Packet::unpack_from_bytes(&frame) {
                     Ok(packet) => {
                         match packet {
                             Packet::Register {tag, nickname, password } => {
@@ -132,8 +129,7 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                     if from == my_uuid {
                                         if let Ok(mut map) = clients.lock() {
                                             if let Some(target) = map.get_mut(&to) {
-                                                let _ = target.stream.write_all(line.as_bytes());
-                                                let _ = target.stream.flush();
+                                                let _ = Packet::write_frame(&mut target.stream, &frame);
                                             }
                                         }
                                     }
@@ -155,8 +151,7 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                         );
                                         if let Ok(mut map) = clients.lock() {
                                             if let Some(target) = map.get_mut(&to) {
-                                                let _ = target.stream.write_all(line.as_bytes());
-                                                let _ = target.stream.flush();
+                                                let _ = Packet::write_frame(&mut target.stream, &frame);
                                             }
                                         }
                                     }
@@ -239,11 +234,16 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                         }
                     },
                     Err(e) => {
-                        eprintln!("Unpack error: {} | raw: {}", e, line.trim());
+                        eprintln!("Unpack error: {}", e);
                     },
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                if e.kind() != ErrorKind::UnexpectedEof {
+                    eprintln!("Read frame error: {}", e);
+                }
+                break;
+            }
         }
     }
     if let Some(uid) = current_uuid {

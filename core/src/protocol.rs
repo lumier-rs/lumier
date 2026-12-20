@@ -1,6 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
-
+use std::io::{Error, ErrorKind, Read, Write};
 use serde::{Deserialize, Serialize};
+
+const MAX_PACKET_SIZE: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct UserInfo {
@@ -11,6 +13,7 @@ pub struct UserInfo {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Message {
+    #[serde(with = "serde_bytes")]
     pub message: Vec<u8>,
     pub nickname: String,
     pub from_uuid: String,
@@ -22,6 +25,7 @@ pub struct Message {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Attachment {
     pub file_name: String,
+    #[serde(with = "serde_bytes")]
     pub data: Vec<u8>,
 }
 
@@ -92,14 +96,57 @@ impl Message {
     }
 }
 
-impl Packet {
-    pub fn pack_as_bytes (&self) -> Result<Vec<u8>, serde_json::Error> {
-        let mut bytes = serde_json::to_vec(self)?;
-        bytes.push(b'\n');
-        Ok(bytes)
+impl Attachment {
+    pub fn pack_as_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_stdvec(self)
     }
 
-    pub fn unpack_from_bytes (bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        serde_json::from_slice(bytes)
+    pub fn unpack_from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        postcard::from_bytes(bytes)
+    }
+}
+
+impl Packet {
+    pub fn pack_as_bytes(&self) -> std::io::Result<Vec<u8>> {
+        let payload = postcard::to_stdvec(self).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let len = u32::try_from(payload.len()).map_err(|_| Error::new(ErrorKind::InvalidData, "Packet too large"))?;
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.extend_from_slice(&payload);
+        Ok(frame)
+    }
+
+    pub fn unpack_from_bytes(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        postcard::from_bytes(bytes)
+    }
+
+    pub fn write_frame(writer: &mut impl Write, payload: &[u8]) -> std::io::Result<()> {
+        let len = u32::try_from(payload.len()).map_err(|_| Error::new(ErrorKind::InvalidData, "Packet too large"))?;
+        writer.write_all(&len.to_be_bytes())?;
+        writer.write_all(payload)?;
+        writer.flush()
+    }
+
+    pub fn read_frame(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+        let mut len_buf = [0u8; 4];
+        reader.read_exact(&mut len_buf)?;
+        let len = u32::from_be_bytes(len_buf) as usize;
+        if len > MAX_PACKET_SIZE {
+            return Err(Error::new(ErrorKind::InvalidData, format!("Packet too large: {} bytes", len)));
+        }
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn write_to(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        let frame = self.pack_as_bytes()?;
+        writer.write_all(&frame)?;
+        writer.flush()
+    }
+
+    pub fn read_from(reader: &mut impl Read) -> std::io::Result<Self> {
+        let buf = Self::read_frame(reader)?;
+        Self::unpack_from_bytes(&buf).map_err(|e| Error::new(ErrorKind::InvalidData, e))
     }
 }

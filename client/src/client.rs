@@ -1,11 +1,11 @@
 use core::crypto::CryptoKeys;
 use eframe::egui;
-use std::io::{BufRead, BufReader, Error, ErrorKind, Write};
+use std::io::{BufReader, Error, ErrorKind};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 
-use core::protocol::{Message, MessageType, Packet, UserInfo};
+use core::protocol::{Attachment, Message, MessageType, Packet, UserInfo};
 
 pub struct ChatClient {
     pub my_uuid: Arc<Mutex<Option<String>>>,
@@ -48,6 +48,10 @@ pub fn save_download_file(file_name: &str, data: &[u8]) -> String {
     save_path
 }
 
+fn unpack_attachment(raw: &[u8]) -> Option<Attachment> {
+    Attachment::unpack_from_bytes(raw).ok().or_else(|| serde_json::from_slice::<Attachment>(raw).ok())
+}
+
 fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
     match msg.message_type {
         MessageType::Text => match core::crypto::decrypt(&msg.message, key) {
@@ -55,19 +59,19 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
             Err(_) => ChatItem::Text("[System]: Failed to decrypt message".to_string()),
         },
         MessageType::Sticker => match core::crypto::decrypt_bytes(&msg.message, key) {
-            Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
-                Ok(att) => {
+            Ok(raw) => match unpack_attachment(&raw) {
+                Some(att) => {
                     let save_path = save_download_file(&att.file_name, &att.data);
                     ChatItem::Sticker { sender: sender.to_string(), code: save_path }
                 }
-                Err(_) => ChatItem::Text("[System]: Corrupted sticker".to_string()),
+                None => ChatItem::Text("[System]: Corrupted sticker".to_string()),
             },
             Err(_) => ChatItem::Text("[System]: Failed to decrypt sticker".to_string()),
         },
         MessageType::Image | MessageType::Video | MessageType::File => {
             match core::crypto::decrypt_bytes(&msg.message, key) {
-                Ok(raw) => match serde_json::from_slice::<core::protocol::Attachment>(&raw) {
-                    Ok(att) => {
+                Ok(raw) => match unpack_attachment(&raw) {
+                    Some(att) => {
                         let save_path = save_download_file(&att.file_name, &att.data);
                         ChatItem::Media {
                             sender: sender.to_string(),
@@ -76,7 +80,7 @@ fn decode_chat_item(msg: &Message, key: &[u8; 32], sender: &str) -> ChatItem {
                             path: save_path,
                         }
                     }
-                    Err(_) => ChatItem::Text("[System]: Corrupted attachment".to_string()),
+                    None => ChatItem::Text("[System]: Corrupted attachment".to_string()),
                 },
                 Err(_) => ChatItem::Text("[System]: Failed to decrypt file".to_string()),
             }
@@ -90,8 +94,9 @@ impl ChatClient {
         let stream = TcpStream::connect(&address)?;
         let read_stream = stream.try_clone()?;
         let _ = std::fs::create_dir_all("lumier_keys");
-        let key_path = format!("lumier_keys/{}.key", nickname.trim().trim_start_matches('@').to_lowercase());
-        let peers_path = format!("lumier_keys/{}_peers.json", nickname.trim().trim_start_matches('@').to_lowercase());
+        let clean_nick = nickname.trim().trim_start_matches('@').to_lowercase();
+        let key_path = format!("lumier_keys/{}.key", clean_nick);
+        let peers_path = format!("lumier_keys/{}_peers.json", clean_nick);
         let keys = Arc::new(CryptoKeys::load_or_create(std::path::Path::new(&key_path)));
         let initial_peers = std::fs::read_to_string(&peers_path).ok().and_then(|s| serde_json::from_str::<HashMap<String, [u8; 32]>>(&s).ok()).unwrap_or_default();
         println!("Client is connecting to {}", address);
@@ -115,111 +120,129 @@ impl ChatClient {
         let read_stream = self.read_stream.try_clone()?;
         let mut reader = BufReader::new(read_stream);
         let write_stream = Arc::clone(&self.write_stream);
-        let mut line = String::new();
         let keys = Arc::clone(&self.keys);
         let shared_keys = Arc::clone(&self.shared_keys);
         let my_uuid = Arc::clone(&self.my_uuid);
         let nickname_clone = self.nickname.clone();
         let my_friend_code = Arc::clone(&self.my_friend_code);
         let peers_path = self.peers_path.clone();
-        std::thread::spawn(move || {
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
-                        if my_uuid.lock().unwrap().is_some() {
-                            *friend_error.lock().unwrap() = Some("Disconnected from server".to_string());
-                            ctx.request_repaint();
-                        }
-                        break;
-                    }
-                    Ok(_) => {
-                        if let Ok(packet) = Packet::unpack_from_bytes(line.trim().as_bytes()) {
-                            match packet {
-                                Packet::Handshake {
-                                    nickname: _,
-                                    public_key,
-                                    from_uuid,
-                                    to_uuid: _,
-                                    is_reply,
-                                } => {
-                                    let secret = keys.derive_shared_key(public_key);
-                                    shared_keys.lock().unwrap().insert(from_uuid.clone(), secret);
-                                    if let Ok(guard) = shared_keys.lock() {
-                                        if let Ok(json) = serde_json::to_string(&*guard) {
-                                            let _ = std::fs::write(&peers_path, json);
-                                        }
+
+        std::thread::spawn(move || loop {
+            match Packet::read_from(&mut reader) {
+                Ok(packet) => {
+                    match packet {
+                        Packet::Handshake {
+                            nickname: _,
+                            public_key,
+                            from_uuid,
+                            to_uuid: _,
+                            is_reply,
+                        } => {
+                            let secret = keys.derive_shared_key(public_key);
+                            let key_changed = {
+                                let mut guard = shared_keys.lock().unwrap();
+                                let changed = guard.get(&from_uuid) != Some(&secret);
+                                if changed {
+                                    guard.insert(from_uuid.clone(), secret);
+                                    if let Ok(json) = serde_json::to_string(&*guard) {
+                                        let _ = std::fs::write(&peers_path, json);
                                     }
-                                    let _ = write_packet(&write_stream, &Packet::GetHistory(from_uuid.clone()));
-                                    if !is_reply {
-                                        if let Some(my_id) = my_uuid.lock().unwrap().clone() {
-                                            let reply = Packet::Handshake {
-                                                nickname: nickname_clone.lock().unwrap().clone(),
-                                                public_key: keys.public_bytes(),
-                                                from_uuid: my_id,
-                                                to_uuid: from_uuid.clone(),
-                                                is_reply: true,
-                                            };
-                                            let _ = write_packet(&write_stream, &reply);
-                                        }
-                                    }
-                                },
-                                Packet::Chat(msg) => {
-                                    let key_opt = shared_keys.lock().unwrap().get(&msg.from_uuid).copied();
-                                    let item = match key_opt {
-                                        Some(key) => decode_chat_item(&msg, &key, &format!("[{}]", msg.nickname)),
-                                        None => ChatItem::Text("[System]: No encryption key yet".to_string()),
-                                    };
-                                    chats.lock().unwrap().entry(msg.from_uuid).or_default().push(item);
-                                },
-                                Packet::AuthSuccess { uuid, nickname, friend_code, ..} => {
-                                    *my_uuid.lock().unwrap() = Some(uuid);
-                                    *nickname_clone.lock().unwrap() = nickname;
-                                    *my_friend_code.lock().unwrap() = Some(friend_code);
-                                },
-                                Packet::AuthError(err) => {
-                                    *auth_error.lock().unwrap() = Some(err);
-                                },
-                                Packet::ContactList(list) => {
-                                    *contacts.lock().unwrap() = list;
-                                },
-                                Packet::PendingRequests(list) => {
-                                    *pending_requests.lock().unwrap() = list;
-                                },
-                                Packet::FriendError(err) => {
-                                    *friend_error.lock().unwrap() = Some(err);
-                                },
-                                Packet::History { peer_uuid, messages } => {
-                                    let key_opt = shared_keys.lock().unwrap().get(&peer_uuid).copied();
-                                    let my_id = my_uuid.lock().unwrap().clone().unwrap_or_default();
-                                    let peer_name = contacts.lock().unwrap().iter().find(|u| u.uuid == peer_uuid).map(|u| u.nickname.clone()).unwrap_or_else(|| "Peer".to_string());
-                                    let mut decrypted_list = Vec::new();
-                                    for msg in messages {
-                                        let sender = if msg.from_uuid == my_id {
-                                            "[You]"
-                                        } else {
-                                            &peer_name
-                                        };
-                                        let item = match key_opt {
-                                            Some(key) => decode_chat_item(&msg, &key, sender),
-                                            None => ChatItem::Text("[System]: Waiting for peer key to decrypt history...".to_string()),
-                                        };
-                                        decrypted_list.push(item);
-                                    }
-                                    chats.lock().unwrap().insert(peer_uuid, decrypted_list);
-                                },
-                                _ => {},
+                                }
+                                changed
+                            };
+
+                            if key_changed {
+                                let _ = write_packet(
+                                    &write_stream,
+                                    &Packet::GetHistory(from_uuid.clone()),
+                                );
                             }
-                            ctx.request_repaint();
+
+                            if !is_reply {
+                                if let Some(my_id) = my_uuid.lock().unwrap().clone() {
+                                    let reply = Packet::Handshake {
+                                        nickname: nickname_clone.lock().unwrap().clone(),
+                                        public_key: keys.public_bytes(),
+                                        from_uuid: my_id,
+                                        to_uuid: from_uuid.clone(),
+                                        is_reply: true,
+                                    };
+                                    let _ = write_packet(&write_stream, &reply);
+                                }
+                            }
                         }
-                    }
-                    Err(e) => {
-                        if my_uuid.lock().unwrap().is_some() {
-                            *friend_error.lock().unwrap() = Some(format!("Connection lost: {}", e));
-                            ctx.request_repaint();
+                        Packet::Chat(msg) => {
+                            let key_opt = shared_keys.lock().unwrap().get(&msg.from_uuid).copied();
+                            let item = match key_opt {
+                                Some(key) => {
+                                    decode_chat_item(&msg, &key, &format!("[{}]", msg.nickname))
+                                }
+                                None => ChatItem::Text("[System]: No encryption key yet".to_string()),
+                            };
+                            chats.lock().unwrap().entry(msg.from_uuid).or_default().push(item);
                         }
-                        break;
+                        Packet::AuthSuccess {
+                            uuid,
+                            nickname,
+                            friend_code,
+                            ..
+                        } => {
+                            *my_uuid.lock().unwrap() = Some(uuid);
+                            *nickname_clone.lock().unwrap() = nickname;
+                            *my_friend_code.lock().unwrap() = Some(friend_code);
+                        }
+                        Packet::AuthError(err) => {
+                            *auth_error.lock().unwrap() = Some(err);
+                        }
+                        Packet::ContactList(list) => {
+                            *contacts.lock().unwrap() = list;
+                        }
+                        Packet::PendingRequests(list) => {
+                            *pending_requests.lock().unwrap() = list;
+                        }
+                        Packet::FriendError(err) => {
+                            *friend_error.lock().unwrap() = Some(err);
+                        }
+                        Packet::History {
+                            peer_uuid,
+                            messages,
+                        } => {
+                            let key_opt = shared_keys.lock().unwrap().get(&peer_uuid).copied();
+                            let my_id = my_uuid.lock().unwrap().clone().unwrap_or_default();
+                            let peer_name = contacts.lock().unwrap().iter().find(|u| u.uuid == peer_uuid).map(|u| u.nickname.clone()).unwrap_or_else(|| "Peer".to_string());
+                            let mut decrypted_list = Vec::new();
+                            for msg in messages {
+                                let sender = if msg.from_uuid == my_id {
+                                    "[You]"
+                                } else {
+                                    &peer_name
+                                };
+                                let item = match key_opt {
+                                    Some(key) => decode_chat_item(&msg, &key, sender),
+                                    None => ChatItem::Text("[System]: Waiting for peer key to decrypt history...".to_string()),
+                                };
+                                decrypted_list.push(item);
+                            }
+                            chats.lock().unwrap().insert(peer_uuid, decrypted_list);
+                        }
+                        _ => {}
                     }
+                    ctx.request_repaint();
+                }
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                    if my_uuid.lock().unwrap().is_some() {
+                        *friend_error.lock().unwrap() =
+                            Some("Disconnected from server".to_string());
+                        ctx.request_repaint();
+                    }
+                    break;
+                }
+                Err(e) => {
+                    if my_uuid.lock().unwrap().is_some() {
+                        *friend_error.lock().unwrap() = Some(format!("Connection lost: {}", e));
+                        ctx.request_repaint();
+                    }
+                    break;
                 }
             }
         });
@@ -281,7 +304,7 @@ impl ChatClient {
             file_name,
             data,
         };
-        let raw = serde_json::to_vec(&attachment).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let raw = attachment.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
         let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, msg_type);
         self.send_packet(&Packet::Chat(msg))?;
@@ -304,8 +327,6 @@ impl ChatClient {
 }
 
 fn write_packet(stream: &Mutex<TcpStream>, packet: &Packet) -> std::io::Result<()> {
-    let bytes = packet.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
     let mut guard = stream.lock().unwrap();
-    guard.write_all(&bytes)?;
-    guard.flush()
+    packet.write_to(&mut *guard)
 }
