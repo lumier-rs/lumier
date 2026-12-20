@@ -91,14 +91,18 @@ impl Database {
         }
     }
 
-    pub fn save_message(&mut self, from_uuid: Uuid, to_uuid: Uuid, ciphertext: &[u8], created_at: i64, msg_type: &str) -> Result<(), postgres::Error> {
-        self.client.execute("INSERT INTO messages (from_uuid, to_uuid, ciphertext, created_at, msg_type) VALUES ($1, $2, $3, $4, $5)", &[&from_uuid, &to_uuid, &ciphertext, &created_at, &msg_type])?;
-        Ok(())
+    pub fn save_message(&mut self, from_uuid: Uuid, to_uuid: Uuid, ciphertext: &[u8], created_at: i64, msg_type: &str) -> Result<i64, postgres::Error> {
+        let row = self.client.query_one("INSERT INTO messages (from_uuid, to_uuid, ciphertext, created_at, msg_type) VALUES ($1, $2, $3, $4, $5) RETURNING id", &[&from_uuid, &to_uuid, &ciphertext, &created_at, &msg_type])?;
+        Ok(row.get(0))
     }
 
-    pub fn get_messages(&mut self, from_uuid: Uuid, to_uuid: Uuid) -> Result<Vec<(Uuid, Uuid, Vec<u8>, i64, String)>, postgres::Error> {
-        let rows = self.client.query("SELECT from_uuid, to_uuid, ciphertext, created_at, msg_type FROM messages WHERE (from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1) ORDER BY created_at ASC, id ASC", &[&from_uuid, &to_uuid])?;
-        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect())
+    pub fn get_messages(&mut self, from_uuid: Uuid, to_uuid: Uuid, after_id: Option<i64>) -> Result<Vec<(i64, Uuid, Uuid, Vec<u8>, i64, String)>, postgres::Error> {
+        let rows = if let Some(after) = after_id {
+            self.client.query("SELECT id, from_uuid, to_uuid, ciphertext, created_at, msg_type FROM messages WHERE ((from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1)) AND id > $3 ORDER BY id ASC", &[&from_uuid, &to_uuid, &after])?
+        } else {
+            self.client.query("SELECT id, from_uuid, to_uuid, ciphertext, created_at, msg_type FROM messages WHERE (from_uuid = $1 AND to_uuid = $2) OR (from_uuid = $2 AND to_uuid = $1) ORDER BY id ASC", &[&from_uuid, &to_uuid])?
+        };
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))).collect())
     }
 
     pub fn send_friend_request(&mut self, my_uuid: Uuid, code: &str) -> Result<Uuid, String> {

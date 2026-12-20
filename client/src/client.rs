@@ -1,9 +1,11 @@
 use core::crypto::CryptoKeys;
+use core::postcard;
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Error, ErrorKind};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use core::protocol::{Attachment, Message, MessageType, Packet, UserInfo};
 
@@ -16,6 +18,11 @@ pub struct ChatClient {
     shared_keys: Arc<Mutex<HashMap<String, [u8; 32]>>>,
     pub my_friend_code: Arc<Mutex<Option<String>>>,
     peers_path: String,
+    cache_dir: String,
+    cache_map: Arc<Mutex<HashMap<String, CachedChat>>>,
+    synced_peers: Mutex<HashSet<String>>,
+    pending_sent: Arc<Mutex<HashMap<i64, (String, ChatItem)>>>,
+    next_temp_id: i64,
 }
 
 impl Drop for ChatClient {
@@ -24,11 +31,23 @@ impl Drop for ChatClient {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ChatItem {
     Text(String),
     Sticker {sender: String, code: String},
     Media {sender: String, kind: String, file_name: String, path: String},
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedEntry {
+    id: i64,
+    item: ChatItem,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct CachedChat {
+    last_id: i64,
+    entries: Vec<CachedEntry>,
 }
 
 pub fn save_download_file(file_name: &str, data: &[u8]) -> String {
@@ -46,6 +65,32 @@ pub fn save_download_file(file_name: &str, data: &[u8]) -> String {
     let save_path = format!("lumier_downloads/{}", safe_name);
     let _ = std::fs::write(&save_path, data);
     save_path
+}
+
+fn load_all_caches(cache_dir: &str) -> HashMap<String, CachedChat> {
+    let mut map = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("bin") {
+                if let Some(peer_uuid) = path.file_stem().and_then(|s| s.to_str()) {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if let Ok(cached) = postcard::from_bytes::<CachedChat>(&bytes) {
+                            map.insert(peer_uuid.to_string(), cached);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn save_peer_cache(cache_dir: &str, peer_uuid: &str, cache: &CachedChat) {
+    let _ = std::fs::create_dir_all(cache_dir);
+    if let Ok(bytes) = postcard::to_stdvec(cache) {
+        let _ = std::fs::write(format!("{}/{}.bin", cache_dir, peer_uuid), bytes);
+    }
 }
 
 fn unpack_attachment(raw: &[u8]) -> Option<Attachment> {
@@ -97,6 +142,7 @@ impl ChatClient {
         let clean_nick = nickname.trim().trim_start_matches('@').to_lowercase();
         let key_path = format!("lumier_keys/{}.key", clean_nick);
         let peers_path = format!("lumier_keys/{}_peers.json", clean_nick);
+        let cache_dir = format!("lumier_cache/{}", clean_nick);
         let keys = Arc::new(CryptoKeys::load_or_create(std::path::Path::new(&key_path)));
         let initial_peers = std::fs::read_to_string(&peers_path).ok().and_then(|s| serde_json::from_str::<HashMap<String, [u8; 32]>>(&s).ok()).unwrap_or_default();
         println!("Client is connecting to {}", address);
@@ -109,11 +155,22 @@ impl ChatClient {
             shared_keys: Arc::new(Mutex::new(initial_peers)),
             my_friend_code: Arc::new(Mutex::new(None)),
             peers_path,
+            cache_dir,
+            cache_map: Arc::new(Mutex::new(HashMap::new())),
+            synced_peers: Mutex::new(HashSet::new()),
+            pending_sent: Arc::new(Mutex::new(HashMap::new())),
+            next_temp_id: -1,
         })
     }
 
     fn send_packet(&self, packet: &Packet) -> std::io::Result<()> {
         write_packet(&self.write_stream, packet)
+    }
+
+    fn alloc_temp_id(&mut self) -> i64 {
+        let id = self.next_temp_id;
+        self.next_temp_id -= 1;
+        id
     }
 
     pub fn start_listening(&self, contacts: Arc<Mutex<Vec<UserInfo>>>, pending_requests: Arc<Mutex<Vec<UserInfo>>>, friend_error: Arc<Mutex<Option<String>>>, chats: Arc<Mutex<HashMap<String, Vec<ChatItem>>>>, auth_error: Arc<Mutex<Option<String>>>, ctx: egui::Context) -> std::io::Result<()> {
@@ -126,6 +183,9 @@ impl ChatClient {
         let nickname_clone = self.nickname.clone();
         let my_friend_code = Arc::clone(&self.my_friend_code);
         let peers_path = self.peers_path.clone();
+        let cache_dir = self.cache_dir.clone();
+        let cache_map = Arc::clone(&self.cache_map);
+        let pending_sent = Arc::clone(&self.pending_sent);
 
         std::thread::spawn(move || loop {
             match Packet::read_from(&mut reader) {
@@ -152,9 +212,10 @@ impl ChatClient {
                             };
 
                             if key_changed {
+                                let after_id = cache_map.lock().unwrap().get(&from_uuid).map(|c| c.last_id).filter(|&id| id > 0);
                                 let _ = write_packet(
                                     &write_stream,
-                                    &Packet::GetHistory(from_uuid.clone()),
+                                    &Packet::GetHistory { peer_uuid: from_uuid.clone(), after_id },
                                 );
                             }
 
@@ -179,7 +240,31 @@ impl ChatClient {
                                 }
                                 None => ChatItem::Text("[System]: No encryption key yet".to_string()),
                             };
+                            if key_opt.is_some() && msg.id > 0 {
+                                let mut cmap = cache_map.lock().unwrap();
+                                let cache = cmap.entry(msg.from_uuid.clone()).or_default();
+                                if msg.id > cache.last_id {
+                                    cache.last_id = msg.id;
+                                    cache.entries.push(CachedEntry { id: msg.id, item: item.clone() });
+                                    save_peer_cache(&cache_dir, &msg.from_uuid, cache);
+                                }
+                            }
                             chats.lock().unwrap().entry(msg.from_uuid).or_default().push(item);
+                        }
+                        Packet::MessageAck {
+                            peer_uuid,
+                            temp_id,
+                            server_id,
+                        } => {
+                            if let Some((_peer, item)) = pending_sent.lock().unwrap().remove(&temp_id) {
+                                let mut cmap = cache_map.lock().unwrap();
+                                let cache = cmap.entry(peer_uuid.clone()).or_default();
+                                if server_id > cache.last_id {
+                                    cache.last_id = server_id;
+                                    cache.entries.push(CachedEntry { id: server_id, item });
+                                    save_peer_cache(&cache_dir, &peer_uuid, cache);
+                                }
+                            }
                         }
                         Packet::AuthSuccess {
                             uuid,
@@ -187,6 +272,15 @@ impl ChatClient {
                             friend_code,
                             ..
                         } => {
+                            let loaded = load_all_caches(&cache_dir);
+                            {
+                                let mut chat_guard = chats.lock().unwrap();
+                                for (peer_id, cache) in &loaded {
+                                    let items = cache.entries.iter().map(|e| e.item.clone()).collect();
+                                    chat_guard.insert(peer_id.clone(), items);
+                                }
+                            }
+                            *cache_map.lock().unwrap() = loaded;
                             *my_uuid.lock().unwrap() = Some(uuid);
                             *nickname_clone.lock().unwrap() = nickname;
                             *my_friend_code.lock().unwrap() = Some(friend_code);
@@ -210,20 +304,45 @@ impl ChatClient {
                             let key_opt = shared_keys.lock().unwrap().get(&peer_uuid).copied();
                             let my_id = my_uuid.lock().unwrap().clone().unwrap_or_default();
                             let peer_name = contacts.lock().unwrap().iter().find(|u| u.uuid == peer_uuid).map(|u| u.nickname.clone()).unwrap_or_else(|| "Peer".to_string());
-                            let mut decrypted_list = Vec::new();
-                            for msg in messages {
-                                let sender = if msg.from_uuid == my_id {
-                                    "[You]"
-                                } else {
-                                    &peer_name
+
+                            if let Some(key) = key_opt {
+                                let mut items: Vec<ChatItem> = {
+                                    let mut cmap = cache_map.lock().unwrap();
+                                    let cache = cmap.entry(peer_uuid.clone()).or_default();
+                                    let mut added = false;
+                                    for msg in messages {
+                                        if msg.id > cache.last_id {
+                                            let sender = if msg.from_uuid == my_id {
+                                                "[You]"
+                                            } else {
+                                                &peer_name
+                                            };
+                                            let item = decode_chat_item(&msg, &key, sender);
+                                            cache.last_id = msg.id;
+                                            cache.entries.push(CachedEntry { id: msg.id, item });
+                                            added = true;
+                                        }
+                                    }
+                                    if added {
+                                        save_peer_cache(&cache_dir, &peer_uuid, cache);
+                                    }
+                                    cache.entries.iter().map(|e| e.item.clone()).collect()
                                 };
-                                let item = match key_opt {
-                                    Some(key) => decode_chat_item(&msg, &key, sender),
-                                    None => ChatItem::Text("[System]: Waiting for peer key to decrypt history...".to_string()),
-                                };
-                                decrypted_list.push(item);
+                                for (_tid, (p_uuid, item)) in pending_sent.lock().unwrap().iter() {
+                                    if p_uuid == &peer_uuid {
+                                        items.push(item.clone());
+                                    }
+                                }
+                                chats.lock().unwrap().insert(peer_uuid, items);
+                            } else {
+                                let mut decrypted_list = Vec::new();
+                                for _msg in messages {
+                                    decrypted_list.push(ChatItem::Text("[System]: Waiting for peer key to decrypt history...".to_string()));
+                                }
+                                if !decrypted_list.is_empty() {
+                                    chats.lock().unwrap().insert(peer_uuid, decrypted_list);
+                                }
                             }
-                            chats.lock().unwrap().insert(peer_uuid, decrypted_list);
                         }
                         _ => {}
                     }
@@ -253,8 +372,12 @@ impl ChatClient {
         let my_id = self.my_uuid.lock().unwrap().clone().ok_or_else(|| Error::new(ErrorKind::NotConnected, "Not authenticated"))?;
         let key_opt = self.shared_keys.lock().unwrap().get(&to_uuid).copied();
         if let Some(key) = key_opt {
-            let encrypted = core::crypto::encrypt(text.trim(), &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
-            let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, MessageType::Text);
+            let trimmed = text.trim();
+            let encrypted = core::crypto::encrypt(trimmed, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
+            let temp_id = self.alloc_temp_id();
+            let mut msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid.clone(), MessageType::Text);
+            msg.id = temp_id;
+            self.pending_sent.lock().unwrap().insert(temp_id, (to_uuid, ChatItem::Text(format!("[You]: {}", trimmed))));
             self.send_packet(&Packet::Chat(msg))
         } else {
             Err(Error::new(ErrorKind::NotConnected, "No peer key yet"))
@@ -271,14 +394,22 @@ impl ChatClient {
 
     pub fn start_chat_with(&mut self, peer_uuid: String) -> std::io::Result<()> {
         if let Some(my_id) = self.my_uuid.lock().unwrap().clone() {
-            self.send_packet(&Packet::Handshake {
-                nickname: self.nickname.lock().unwrap().clone(),
-                public_key: self.keys.public_bytes(),
-                from_uuid: my_id,
-                to_uuid: peer_uuid.clone(),
-                is_reply: false,
-            })?;
-            self.send_packet(&Packet::GetHistory(peer_uuid))?;
+            let has_key = self.shared_keys.lock().unwrap().contains_key(&peer_uuid);
+            if !has_key {
+                self.send_packet(&Packet::Handshake {
+                    nickname: self.nickname.lock().unwrap().clone(),
+                    public_key: self.keys.public_bytes(),
+                    from_uuid: my_id,
+                    to_uuid: peer_uuid.clone(),
+                    is_reply: false,
+                })?;
+            }
+
+            let need_sync = self.synced_peers.lock().unwrap().insert(peer_uuid.clone());
+            if need_sync {
+                let after_id = self.cache_map.lock().unwrap().get(&peer_uuid).map(|c| c.last_id).filter(|&id| id > 0);
+                self.send_packet(&Packet::GetHistory { peer_uuid, after_id })?;
+            }
         }
         Ok(())
     }
@@ -306,7 +437,17 @@ impl ChatClient {
         };
         let raw = attachment.pack_as_bytes().map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         let encrypted = core::crypto::encrypt_bytes(&raw, &key).map_err(|_| Error::new(ErrorKind::Other, "Encrypt error"))?;
-        let msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid, msg_type);
+        let temp_id = self.alloc_temp_id();
+        let mut msg = Message::new(encrypted, self.nickname.lock().unwrap().clone(), my_id, to_uuid.clone(), msg_type.clone());
+        msg.id = temp_id;
+
+        let save_path = save_download_file(&attachment.file_name, &attachment.data);
+        let cached_item = match msg_type {
+            MessageType::Sticker => ChatItem::Sticker { sender: "[You]".to_string(), code: save_path },
+            _ => ChatItem::Media { sender: "[You]".to_string(), kind: format!("{:?}", msg_type), file_name: attachment.file_name.clone(), path: save_path },
+        };
+        self.pending_sent.lock().unwrap().insert(temp_id, (to_uuid, cached_item));
+
         self.send_packet(&Packet::Chat(msg))?;
         Ok(attachment)
     }

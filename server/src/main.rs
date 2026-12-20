@@ -135,23 +135,33 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                     }
                                 }
                             },
-                            Packet::Chat(ref msg) => {
+                            Packet::Chat(mut msg) => {
                                 if let (Some(my_uuid), Ok(from), Ok(to)) = (
                                     current_uuid,
                                     uuid::Uuid::parse_str(&msg.from_uuid),
                                     uuid::Uuid::parse_str(&msg.to_uuid),
                                 ) {
                                     if from == my_uuid {
-                                        let _ = db.lock().unwrap().save_message(
+                                        let temp_id = msg.id;
+                                        if let Ok(saved_id) = db.lock().unwrap().save_message(
                                             from,
                                             to,
                                             &msg.message,
                                             msg.timestamp as i64,
                                             &format!("{:?}", msg.message_type),
-                                        );
-                                        if let Ok(mut map) = clients.lock() {
-                                            if let Some(target) = map.get_mut(&to) {
-                                                let _ = Packet::write_frame(&mut target.stream, &frame);
+                                        ) {
+                                            msg.id = saved_id;
+                                            let ack_bytes = Packet::MessageAck {
+                                                peer_uuid: msg.to_uuid.clone(),
+                                                temp_id,
+                                                server_id: saved_id,
+                                            }.pack_as_bytes().unwrap();
+                                            let _ = reader.get_mut().write_all(&ack_bytes);
+                                            let _ = reader.get_mut().flush();
+                                            if let Ok(mut map) = clients.lock() {
+                                                if let Some(target) = map.get_mut(&to) {
+                                                    let _ = Packet::Chat(msg).write_to(&mut target.stream);
+                                                }
                                             }
                                         }
                                     }
@@ -200,13 +210,13 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                     send_friends_state(other_uuid, &clients, &db);
                                 }
                             },
-                            Packet::GetHistory(peer_uuid_str) => {
+                            Packet::GetHistory { peer_uuid: peer_uuid_str, after_id } => {
                                 if let (Some(my_uuid), Ok(peer_uuid)) = (
                                     current_uuid,
                                     uuid::Uuid::parse_str(&peer_uuid_str),
                                 ) {
-                                    let rows = db.lock().unwrap().get_messages(my_uuid, peer_uuid).unwrap_or_default();
-                                    let messages: Vec<Message> = rows.into_iter().map(|(from, to, ciphertext,ts, m_type)| {
+                                    let rows = db.lock().unwrap().get_messages(my_uuid, peer_uuid, after_id).unwrap_or_default();
+                                    let messages: Vec<Message> = rows.into_iter().map(|(id, from, to, ciphertext, ts, m_type)| {
                                         let message_type = match m_type.as_str() {
                                             "Image" => MessageType::Image,
                                             "Audio" => MessageType::Audio,
@@ -217,6 +227,7 @@ fn handle_client(stream: TcpStream, clients: ClientsMap, db: Arc<Mutex<Database>
                                             _ => MessageType::Text,
                                         };
                                         Message{
+                                            id,
                                             message: ciphertext,
                                             nickname: String::new(),
                                             from_uuid: from.to_string(),

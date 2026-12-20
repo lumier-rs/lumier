@@ -13,6 +13,7 @@ pub struct UserInfo {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Message {
+    pub id: i64,
     #[serde(with = "serde_bytes")]
     pub message: Vec<u8>,
     pub nickname: String,
@@ -74,10 +75,18 @@ pub enum Packet {
     FriendError(String),
     ContactList(Vec<UserInfo>),
     PendingRequests(Vec<UserInfo>),
-    GetHistory(String),
+    GetHistory {
+        peer_uuid: String,
+        after_id: Option<i64>,
+    },
     History {
         peer_uuid: String, 
         messages: Vec<Message>
+    },
+    MessageAck {
+        peer_uuid: String,
+        temp_id: i64,
+        server_id: i64,
     },
 }
 
@@ -86,6 +95,7 @@ impl Message {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         
         Self {
+            id: 0,
             message, 
             nickname,
             from_uuid,
